@@ -1,6 +1,8 @@
 package com.mistermikhail.fgallery.data
 
 import com.mistermikhail.fgallery.data.models.StlMesh
+import com.mistermikhail.fgallery.data.models.ModelLimits
+import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import org.junit.Assert.assertArrayEquals
@@ -17,21 +19,45 @@ class StlMeshTest {
         floatArrayOf(0f, 0f, 0f, -4f, 1f, 0f, 6f, 1f, 0f, 2f, 3f, 0f).forEach { binary.putFloat(it) }
         binary.putShort(0)
         binary.flip()
-        assertTriangle(StlMesh.parse(binary) {})
+        assertTriangle(parse(binary))
     }
 
     @Test fun asciiWhitespaceAndBounds() {
-        assertTriangle(StlMesh.parse(ByteBuffer.wrap(ascii.toByteArray())) {})
+        assertTriangle(parse(ByteBuffer.wrap(ascii.toByteArray())))
     }
 
     @Test fun truncatedAndNonFiniteInputsAreRejected() {
         assertThrows(IllegalArgumentException::class.java) {
-            StlMesh.parse(ByteBuffer.wrap(ascii.substringBefore("endfacet").toByteArray())) {}
+            parse(ByteBuffer.wrap(ascii.substringBefore("endfacet").toByteArray()))
         }
         assertThrows(IllegalArgumentException::class.java) {
-            StlMesh.parse(ByteBuffer.wrap(ascii.replace("-4", "NaN").toByteArray())) {}
+            parse(ByteBuffer.wrap(ascii.replace("-4", "NaN").toByteArray()))
         }
     }
+
+    @Test fun largeBinaryMeshWritesTheCompleteGeometry() {
+        val count = 300_000
+        val bytes = ByteBuffer.allocate(84 + count * 50).order(ByteOrder.LITTLE_ENDIAN)
+        bytes.position(80)
+        bytes.putInt(count)
+        val facet = ByteBuffer.allocate(50).order(ByteOrder.LITTLE_ENDIAN)
+        floatArrayOf(0f, 0f, 1f, -4f, 1f, 0f, 6f, 1f, 0f, 2f, 3f, 0f).forEach { facet.putFloat(it) }
+        repeat(count) { bytes.put(facet.array()) }
+        bytes.flip()
+        var total = 0L
+        val output = object : OutputStream() {
+            override fun write(value: Int) { total++ }
+            override fun write(buffer: ByteArray, offset: Int, length: Int) { total += length }
+        }
+        val mesh = StlMesh.write(bytes, output, ModelLimits.standard.stlTriangles) {}
+        assertEquals(count, mesh.triangleCount)
+        assertEquals(72L * count, total)
+        assertArrayEquals(floatArrayOf(6f, 3f, 0f), mesh.max, 0f)
+        assertThrows(IllegalArgumentException::class.java) { StlMesh.write(bytes, output, count - 1) {} }
+    }
+
+    private fun parse(data: ByteBuffer): StlMesh =
+        StlMesh.write(data, OutputStream.nullOutputStream(), ModelLimits.standard.stlTriangles) {}
 
     private fun assertTriangle(mesh: StlMesh) {
         assertEquals(1, mesh.triangleCount)

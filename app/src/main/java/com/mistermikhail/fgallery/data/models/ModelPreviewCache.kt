@@ -17,8 +17,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 internal object ModelPreviewCache {
-    private const val VERSION = 1
-    private const val DISK_QUOTA = 144L * 1024 * 1024
+    private const val VERSION = 2
+    private const val DISK_QUOTA = 384_000_000L
     private val preparation = Mutex()
 
     suspend fun load(context: Context, item: MediaItem, format: ModelFormat): ByteBuffer =
@@ -28,12 +28,16 @@ internal object ModelPreviewCache {
                 val directory = File(context.cacheDir, "model-previews")
                 check(directory.isDirectory || directory.mkdirs()) { "Кэш моделей недоступен" }
                 directory.listFiles()?.filter { it.extension == "tmp" }?.forEach(File::delete)
-                val profile = if (context.getSystemService(ActivityManager::class.java)?.isLowRamDevice == true) 1024 else 2048
+                val manager = context.getSystemService(ActivityManager::class.java)
+                val memory = ActivityManager.MemoryInfo()
+                manager?.getMemoryInfo(memory)
+                val limits = if (manager?.isLowRamDevice == true || memory.totalMem in 1L..3_000_000_000L)
+                    ModelLimits.lowMemory else ModelLimits.standard
                 val file = if (item.uri.scheme == "file") item.uri.path?.let(::File) else null
                 val size = file?.length() ?: item.sizeBytes
                 val modified = file?.lastModified() ?: item.dateModifiedMillis
-                require(size <= MAX_MODEL_FILE_BYTES) { "Допустимый размер модели — до 48 МиБ" }
-                val key = "$VERSION|${format.extension}|$profile|${item.uriKey}|$size|$modified"
+                limits.checkSource(size)
+                val key = "$VERSION|${format.extension}|${limits.textureEdge}|${item.uriKey}|$size|$modified"
                 val versioned = size > 0 && modified > 0
                 val versionedEntry = File(directory, "${digest(key.toByteArray())}.glb")
 
@@ -41,29 +45,15 @@ internal object ModelPreviewCache {
                     ?: error("Нет доступа к файлу модели")
                 source.use { input ->
                     // Open the source even on a cache hit to honor a revoked URI grant.
-                    if (versioned && versionedEntry.isFile) return@withLock useEntry(versionedEntry)
+                    if (versioned && versionedEntry.isFile) return@withLock useEntry(versionedEntry, limits)
                     val stagedSource = File.createTempFile("source-", ".tmp", directory)
                     try {
                         val digest = MessageDigest.getInstance("SHA-256").apply { update(key.toByteArray()) }
                         val fingerprinted = if (versioned) input else DigestInputStream(input, digest)
-                        stage(fingerprinted, stagedSource, job::ensureActive)
+                        stage(fingerprinted, stagedSource, limits, job::ensureActive)
                         val entry = if (versioned) versionedEntry else File(directory, "${digest.digest().hex()}.glb")
-                        if (!entry.isFile) {
-                            trim(directory, DISK_QUOTA - MAX_MODEL_FILE_BYTES)
-                            val stagedModel = File.createTempFile("model-", ".tmp", directory)
-                            try {
-                                val model = stagedSource.mapModel()
-                                when (format) {
-                                    ModelFormat.GLB -> GlbPreview.prepare(model, stagedModel, profile, job::ensureActive)
-                                    ModelFormat.STL -> GlbPreview.writeStl(stagedModel, StlMesh.parse(model, job::ensureActive))
-                                }
-                                job.ensureActive()
-                                check(stagedModel.renameTo(entry)) { "Не удалось записать кэш модели" }
-                            } finally {
-                                stagedModel.delete()
-                            }
-                        }
-                        useEntry(entry)
+                        if (!entry.isFile) prepareEntry(stagedSource, entry, format, limits, job::ensureActive)
+                        useEntry(entry, limits)
                     } finally {
                         stagedSource.delete()
                     }
@@ -71,21 +61,38 @@ internal object ModelPreviewCache {
             }
         }
 
-    private fun useEntry(entry: File): ByteBuffer {
-        entry.setLastModified(System.currentTimeMillis())
-        return entry.mapModel()
+    private fun prepareEntry(source: File, entry: File, format: ModelFormat, limits: ModelLimits, checkActive: () -> Unit) {
+        val directory = checkNotNull(entry.parentFile)
+        val staged = File.createTempFile("model-", ".tmp", directory)
+        try {
+            val model = source.mapModel(limits.sourceBytes)
+            when (format) {
+                ModelFormat.GLB -> GlbPreview.prepare(model, staged, limits, checkActive)
+                ModelFormat.STL -> GlbPreview.writeStl(model, staged, limits, checkActive)
+            }
+            checkActive()
+            trim(directory, DISK_QUOTA - staged.length())
+            check(staged.renameTo(entry)) { "Не удалось записать кэш модели" }
+        } finally {
+            staged.delete()
+        }
     }
 
-    private fun stage(input: InputStream, file: File, checkActive: () -> Unit) {
+    private fun useEntry(entry: File, limits: ModelLimits): ByteBuffer {
+        entry.setLastModified(System.currentTimeMillis())
+        return entry.mapModel(limits.preparedBytes)
+    }
+
+    private fun stage(input: InputStream, file: File, limits: ModelLimits, checkActive: () -> Unit) {
         file.outputStream().buffered().use { output ->
             val bytes = ByteArray(64 * 1024)
-            var size = 0
+            var size = 0L
             while (true) {
                 checkActive()
                 val count = input.read(bytes)
                 if (count < 0) break
                 size += count
-                require(size <= MAX_MODEL_FILE_BYTES) { "Допустимый размер модели — до 48 МиБ" }
+                limits.checkSource(size)
                 output.write(bytes, 0, count)
             }
         }

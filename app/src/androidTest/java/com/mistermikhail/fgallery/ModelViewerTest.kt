@@ -24,6 +24,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.security.MessageDigest
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
@@ -102,8 +103,45 @@ class ModelViewerTest {
         assertRendered("6 × 4 × 0 ед. модели")
     }
 
-    private fun assertRendered(bounds: String) {
-        rule.waitUntil(22_000) {
+    @Test fun glbBeyondTheFormerSizeLimitDrawsTheCompleteMesh() {
+        assertLargeModel(ModelFormat.GLB, width = 600, height = 600, bounds = "600 × 600 × 0 м")
+    }
+
+    @Test fun binaryStlWithOneMillionTrianglesDrawsTheCompleteMesh() {
+        assertLargeModel(ModelFormat.STL, width = 800, height = 625, bounds = "800 × 625 × 0 ед. модели")
+    }
+
+    private fun assertLargeModel(format: ModelFormat, width: Int, height: Int, bounds: String) {
+        val file = File.createTempFile("dense-model-", ".${format.extension}", context.cacheDir)
+        try {
+            writeDenseModel(file, format, width, height)
+            val original = sha256(file)
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+            val model = item(file, uri)
+            val started = SystemClock.elapsedRealtime()
+            val initialPss = Debug.getPss()
+            rule.setContent { ModelViewer(model, {}) }
+            assertRendered(bounds, timeoutMillis = 50_000)
+            android.util.Log.i("FGallery3DQA",
+                "format=$format,bytes=${file.length()},triangles=${width * height * 2}," +
+                    "open_ms=${SystemClock.elapsedRealtime() - started},pss_delta_kib=${Debug.getPss() - initialPss}")
+            val cached = runBlocking { ModelPreviewCache.load(context, model, format) }
+            val (json, _) = parse(cached)
+            assertEquals(width * height * 6, json.getJSONArray("accessors").getJSONObject(0).getInt("count"))
+            assertArrayEquals(original, sha256(file))
+        } finally {
+            file.delete()
+        }
+    }
+
+    private fun sha256(file: File): ByteArray {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.forEachBlock { bytes, count -> digest.update(bytes, 0, count) }
+        return digest.digest()
+    }
+
+    private fun assertRendered(bounds: String, timeoutMillis: Long = 22_000) {
+        rule.waitUntil(timeoutMillis) {
             rule.onAllNodesWithTag("model-ready").fetchSemanticsNodes().isNotEmpty() ||
                 rule.onAllNodesWithTag("model-error").fetchSemanticsNodes().isNotEmpty()
         }
@@ -135,6 +173,61 @@ class ModelViewerTest {
         data.get(description)
         data.position(data.position() + 8)
         return JSONObject(description.toString(Charsets.UTF_8).trim()) to data.slice()
+    }
+}
+
+private fun writeDenseModel(file: File, format: ModelFormat, width: Int, height: Int) {
+    val triangles = width * height * 2
+    val glb = format == ModelFormat.GLB
+    val header = if (glb) {
+        val bytes = triangles * 72
+        val vertices = triangles * 3
+        val json = """
+            {"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
+            "meshes":[{"primitives":[{"attributes":{"POSITION":0,"NORMAL":1},"material":0}]}],
+            "materials":[{"doubleSided":true}],"buffers":[{"byteLength":$bytes}],
+            "bufferViews":[{"buffer":0,"byteLength":$bytes,"byteStride":24,"target":34962}],
+            "accessors":[{"bufferView":0,"componentType":5126,"type":"VEC3","count":$vertices,
+            "min":[0,0,0],"max":[$width,$height,0]},
+            {"bufferView":0,"byteOffset":12,"componentType":5126,"type":"VEC3","count":$vertices}]}
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+        val padding = (4 - json.size % 4) % 4
+        ByteBuffer.allocate(28 + json.size + padding).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putInt(0x46546C67).putInt(2).putInt(capacity() + bytes).putInt(json.size + padding).putInt(0x4E4F534A)
+            put(json)
+            repeat(padding) { put(0x20) }
+            putInt(bytes).putInt(0x004E4942)
+        }
+    } else {
+        ByteBuffer.allocate(84).order(ByteOrder.LITTLE_ENDIAN).apply { position(80); putInt(triangles) }
+    }
+    val chunk = ByteBuffer.allocate(64 * 1024).order(ByteOrder.LITTLE_ENDIAN)
+    fun normal() { chunk.putFloat(0f).putFloat(0f).putFloat(1f) }
+    fun vertex(x: Int, y: Int) {
+        chunk.putFloat(x.toFloat()).putFloat(y.toFloat()).putFloat(0f)
+        if (glb) normal()
+    }
+    file.outputStream().buffered().use { output ->
+        output.write(header.array())
+        for (y in 0 until height) {
+            for (x in 0 until width) {
+                if (chunk.remaining() < 144) {
+                    output.write(chunk.array(), 0, chunk.position())
+                    chunk.clear()
+                }
+                if (!glb) normal()
+                vertex(x, y)
+                vertex(x + 1, y)
+                vertex(x + 1, y + 1)
+                if (!glb) chunk.putShort(0)
+                if (!glb) normal()
+                vertex(x, y)
+                vertex(x + 1, y + 1)
+                vertex(x, y + 1)
+                if (!glb) chunk.putShort(0)
+            }
+        }
+        output.write(chunk.array(), 0, chunk.position())
     }
 }
 

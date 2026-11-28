@@ -86,9 +86,9 @@ internal fun ModelViewer(
             error = "Не удалось прочитать модель"
         }
     }
-    LaunchedEffect(item, attempt, bounds) {
+    LaunchedEffect(item, attempt, model == null, bounds) {
         if (bounds == null) {
-            delay(25_000)
+            delay(if (model == null) 120_000 else 60_000)
             if (error == null) error = "Подготовка модели заняла слишком много времени"
         }
     }

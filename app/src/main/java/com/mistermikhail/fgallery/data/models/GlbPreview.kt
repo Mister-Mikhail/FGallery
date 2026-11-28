@@ -12,13 +12,11 @@ import java.nio.channels.FileChannel
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal const val MAX_MODEL_FILE_BYTES = 48 * 1024 * 1024
-
 internal object GlbPreview {
     private const val JSON_CHUNK = 0x4E4F534A
     private const val BIN_CHUNK = 0x004E4942
-    private const val MAX_JSON_BYTES = 2 * 1024 * 1024
-    private const val MAX_TEXTURE_PIXELS = 16L * 1024 * 1024
+    private const val MAX_JSON_BYTES = 8_000_000
+    private const val MAX_BLOCKS = 16_384
     private val unsupportedExtensions = setOf(
         "KHR_draco_mesh_compression", "EXT_meshopt_compression", "KHR_meshopt_compression",
         "KHR_texture_basisu", "EXT_texture_webp", "EXT_texture_avif", "MSFT_texture_dds",
@@ -30,117 +28,129 @@ internal object GlbPreview {
         "KHR_materials_volume", "KHR_lights_punctual",
     )
 
-    fun prepare(source: ByteBuffer, output: File, textureEdge: Int, checkActive: () -> Unit) {
+    fun prepare(source: ByteBuffer, output: File, limits: ModelLimits, checkActive: () -> Unit) {
+        limits.checkSource(source.remaining().toLong())
         val (json, binary) = parse(source)
         val views = json.optJSONArray("bufferViews") ?: error("GLB не содержит геометрию")
-        require(views.length() in 1..4096) { "Слишком много блоков данных GLB" }
+        require(views.length() in 1..MAX_BLOCKS) { "Слишком много блоков данных GLB" }
         val buffers = json.getJSONArray("buffers")
         require(buffers.length() == 1 && !buffers.getJSONObject(0).has("uri")) { "GLB содержит внешние ресурсы" }
         val buffer = buffers.getJSONObject(0)
         val declaredSize = buffer.getInt("byteLength")
         require(declaredSize in (binary.remaining() - 3)..binary.remaining()) { "Некорректная длина данных GLB" }
+        for (index in 0 until views.length()) {
+            val view = views.getJSONObject(index)
+            val start = view.optInt("byteOffset", 0)
+            val length = view.getInt("byteLength")
+            require(view.getInt("buffer") == 0 && start >= 0 && length > 0 && start.toLong() + length <= declaredSize) {
+                "Некорректный блок данных GLB"
+            }
+        }
 
         validateScene(json)
-        val geometryViews = validateAccessors(json, views, binary, declaredSize)
+        val geometryViews = validateAccessors(json, views, binary, declaredSize, limits.geometryBytes, checkActive)
         stripExtras(json)
         val images = json.optJSONArray("images") ?: JSONArray()
-        val textureViews = mutableMapOf<Int, String>()
-        require(images.length() <= 32) { "Слишком много текстур GLB" }
+        require(images.length() <= 128) { "Слишком много текстур GLB" }
+        val textures = mutableMapOf<Int, Texture>()
         for (index in 0 until images.length()) {
+            checkActive()
             val image = images.getJSONObject(index)
             require(!image.has("uri")) { "Поддерживаются только текстуры внутри бинарного блока GLB" }
             val view = image.getInt("bufferView")
             require(view in 0 until views.length() && view !in geometryViews) { "Некорректная текстура GLB" }
             val mime = image.getString("mimeType")
             require(mime == "image/png" || mime == "image/jpeg") { "Формат текстуры не поддерживается" }
-            val previous = textureViews.put(view, mime)
-            require(previous == null || previous == mime) { "Несовместимые форматы текстур GLB" }
-        }
-
-        val binaryFile = File.createTempFile("bin-", ".tmp", output.parentFile)
-        var texturePixels = 0L
-        try {
-            val changedImages = mutableSetOf<Int>()
-            binaryFile.outputStream().buffered().use { stream ->
-                val packed = BoundedOutput(stream)
-                for (index in 0 until views.length()) {
-                    checkActive()
-                    val view = views.getJSONObject(index)
-                    val offset = view.optInt("byteOffset", 0)
-                    val length = view.getInt("byteLength")
-                    require(view.getInt("buffer") == 0 && length > 0 && offset >= 0 &&
-                        offset.toLong() + length <= declaredSize) { "Некорректный блок данных GLB" }
-                    val bytes = binary.duplicate().apply { position(offset); limit(offset + length) }.slice()
-                    val newOffset = packed.size
-                    val mime = textureViews[index]
-                    if (mime == null) {
-                        packed.copyFrom(bytes)
-                    } else {
-                        val image = ByteArray(length).also { bytes.get(it) }
-                        val size = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                        BitmapFactory.decodeByteArray(image, 0, image.size, size)
-                        require(size.outMimeType == mime && size.outWidth in 1..16_384 &&
-                            size.outHeight in 1..16_384) { "Повреждённая или слишком большая текстура GLB" }
-                        var sample = 1
-                        while ((maxOf(size.outWidth, size.outHeight) + sample - 1) / sample > textureEdge) sample *= 2
-                        val width = (size.outWidth + sample - 1) / sample
-                        val height = (size.outHeight + sample - 1) / sample
-                        texturePixels += width.toLong() * height
-                        require(texturePixels <= MAX_TEXTURE_PIXELS) { "Текстуры GLB превышают лимит памяти" }
-                        if (sample == 1) {
-                            packed.write(image)
-                        } else {
-                            val options = BitmapFactory.Options().apply {
-                                inSampleSize = sample
-                                inPremultiplied = false
-                                inPreferredConfig = Bitmap.Config.ARGB_8888
-                            }
-                            val bitmap = BitmapFactory.decodeByteArray(image, 0, image.size, options)
-                                ?: error("Не удалось прочитать текстуру GLB")
-                            try {
-                                checkActive()
-                                require(bitmap.width <= textureEdge && bitmap.height <= textureEdge)
-                                // PNG preserves transparency and avoids lossy compression of material maps.
-                                check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, packed)) {
-                                    "Не удалось подготовить текстуру"
-                                }
-                                changedImages += index
-                            } finally {
-                                bitmap.recycle()
-                            }
-                        }
-                    }
-                    view.put("byteOffset", newOffset)
-                    view.put("byteLength", packed.size - newOffset)
-                    repeat(padding(packed.size)) { packed.write(0) }
+            val texture = textures.getOrPut(view) {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeStream(binary.block(views.getJSONObject(view)).asInputStream(), null, bounds)
+                require(bounds.outMimeType == mime && bounds.outWidth in 1..16_384 && bounds.outHeight in 1..16_384) {
+                    "Повреждённая или слишком большая текстура GLB"
                 }
+                Texture(mime, bounds.outWidth, bounds.outHeight)
+            }
+            require(texture.mime == mime) { "Несовместимые форматы текстур GLB" }
+        }
+        val imageTextures = (0 until images.length()).map { textures.getValue(images.getJSONObject(it).getInt("bufferView")) }
+        val textureEdge = textureEdge(imageTextures, limits)
+        // Reserve room for updated byte offsets and MIME strings before writing the single BIN chunk.
+        val jsonCapacity = json.toString().toByteArray(Charsets.UTF_8).size + 32 * views.length() + 16 * images.length() + 128
+        write(output, jsonCapacity, limits.preparedBytes, checkActive) { packed ->
+            for (index in 0 until views.length()) {
+                checkActive()
+                val view = views.getJSONObject(index)
+                val bytes = binary.block(view)
+                val newOffset = packed.size
+                val sample = textures[index]?.sample(textureEdge) ?: 1
+                if (sample == 1) {
+                    packed.copyFrom(bytes)
+                } else {
+                    val options = BitmapFactory.Options().apply {
+                        inSampleSize = sample
+                        inPremultiplied = false
+                        inPreferredConfig = Bitmap.Config.ARGB_8888
+                    }
+                    val bitmap = BitmapFactory.decodeStream(bytes.asInputStream(), null, options)
+                        ?: error("Не удалось прочитать текстуру GLB")
+                    try {
+                        checkActive()
+                        require(bitmap.width <= textureEdge && bitmap.height <= textureEdge)
+                        // Preserve alpha and avoid further losses on material maps.
+                        check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, packed)) {
+                            "Не удалось подготовить текстуру"
+                        }
+                    } finally {
+                        bitmap.recycle()
+                    }
+                }
+                view.put("byteOffset", newOffset)
+                view.put("byteLength", packed.size - newOffset)
+                repeat(padding(packed.size)) { packed.write(0) }
             }
             for (index in 0 until images.length()) {
                 val image = images.getJSONObject(index)
-                if (image.getInt("bufferView") in changedImages) image.put("mimeType", "image/png")
-            }
-            buffer.put("byteLength", binaryFile.length())
-            write(output, json.toString(), binaryFile.length().toInt()) { stream ->
-                binaryFile.inputStream().buffered().use { input ->
-                    val chunk = ByteArray(64 * 1024)
-                    while (true) {
-                        checkActive()
-                        val count = input.read(chunk)
-                        if (count < 0) break
-                        stream.write(chunk, 0, count)
-                    }
+                if (textures.getValue(image.getInt("bufferView")).sample(textureEdge) > 1) {
+                    image.put("mimeType", "image/png")
                 }
             }
-        } finally {
-            binaryFile.delete()
+            buffer.put("byteLength", packed.size)
+            json.toString()
         }
     }
 
-    fun writeStl(output: File, mesh: StlMesh) {
-        val min = mesh.min.joinToString(",")
-        val max = mesh.max.joinToString(",")
-        val count = mesh.triangleCount * 3
-        val json = """
+    private data class Texture(val mime: String, val width: Int, val height: Int) {
+        fun sample(edge: Int): Int {
+            var sample = 1
+            while ((maxOf(width, height) + sample - 1) / sample > edge) sample *= 2
+            return sample
+        }
+
+        fun pixels(edge: Int): Long {
+            val sample = sample(edge)
+            return ((width + sample - 1) / sample).toLong() * ((height + sample - 1) / sample)
+        }
+    }
+
+    private fun textureEdge(textures: Collection<Texture>, limits: ModelLimits): Int {
+        var edge = limits.textureEdge
+        while (textures.sumOf { it.pixels(edge) } > limits.texturePixels && edge > 128) edge /= 2
+        require(textures.sumOf { it.pixels(edge) } <= limits.texturePixels) { "Текстуры GLB превышают доступный объём памяти" }
+        return edge
+    }
+
+    private fun ByteBuffer.block(view: JSONObject): ByteBuffer {
+        val offset = view.optInt("byteOffset", 0)
+        return duplicate().apply { position(offset); limit(offset + view.getInt("byteLength")) }.slice()
+    }
+
+    fun writeStl(source: ByteBuffer, output: File, limits: ModelLimits, checkActive: () -> Unit) {
+        limits.checkSource(source.remaining().toLong())
+        write(output, 2048, limits.preparedBytes, checkActive) { stream ->
+            val mesh = StlMesh.write(source, stream, limits.stlTriangles, checkActive)
+            val min = mesh.min.joinToString(",")
+            val max = mesh.max.joinToString(",")
+            val count = mesh.triangleCount * 3
+            """
             {"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
             "meshes":[{"primitives":[{"attributes":{"POSITION":0,"NORMAL":1},"material":0}]}],
             "materials":[{"doubleSided":true,"pbrMetallicRoughness":{"baseColorFactor":[0.59,0.66,0.75,1],
@@ -149,14 +159,14 @@ internal object GlbPreview {
             "bufferViews":[{"buffer":0,"byteLength":${mesh.byteCount},"byteStride":24,"target":34962}],
             "accessors":[{"bufferView":0,"componentType":5126,"type":"VEC3","count":$count,"min":[$min],"max":[$max]},
             {"bufferView":0,"byteOffset":12,"componentType":5126,"type":"VEC3","count":$count}]}
-        """.trimIndent()
-        write(output, json, mesh.byteCount, mesh::writeVertices)
+            """.trimIndent()
+        }
     }
 
     private fun parse(source: ByteBuffer): Pair<JSONObject, ByteBuffer> {
         val data = source.duplicate().order(ByteOrder.LITTLE_ENDIAN)
         val size = data.remaining()
-        require(size in 20..MAX_MODEL_FILE_BYTES) { "Недопустимый размер GLB" }
+        require(size >= 20) { "Недопустимый размер GLB" }
         val prefix = ByteArray(20).also { data.get(it) }
         require(GlbHeader.isValidPrefix(prefix, size.toLong())) { "Поддерживается только целый файл GLB 2.0" }
         val jsonLength = data.getInt(12)
@@ -209,7 +219,7 @@ internal object GlbPreview {
         val scene = scenes.getJSONObject(json.optInt("scene", 0))
         val nodes = json.getJSONArray("nodes")
         val meshCount = json.getJSONArray("meshes").length()
-        require(nodes.length() in 1..2048 && meshCount in 1..2048) { "Слишком сложная сцена GLB" }
+        require(nodes.length() in 1..8192 && meshCount in 1..8192) { "Слишком сложная сцена GLB" }
 
         val visited = BooleanArray(nodes.length())
         fun visit(index: Int, depth: Int) {
@@ -236,11 +246,19 @@ internal object GlbPreview {
         }
     }
 
-    private fun validateAccessors(json: JSONObject, views: JSONArray, binary: ByteBuffer, size: Int): Set<Int> {
+    private fun validateAccessors(
+        json: JSONObject,
+        views: JSONArray,
+        binary: ByteBuffer,
+        size: Int,
+        maxGeometryBytes: Long,
+        checkActive: () -> Unit,
+    ): Set<Int> {
         val accessors = json.getJSONArray("accessors")
-        require(accessors.length() in 1..4096) { "Слишком много атрибутов GLB" }
+        require(accessors.length() in 1..MAX_BLOCKS) { "Слишком много атрибутов GLB" }
         val geometryViews = mutableSetOf<Int>()
-        var count = 0L
+        val accessorBytes = LongArray(accessors.length())
+        var geometryBytes = 0L
         fun checkView(index: Int, offset: Int, count: Int, elementSize: Int, strided: Boolean = false) {
             require(index in 0 until views.length() && offset >= 0) { "Некорректный атрибут GLB" }
             val view = views.getJSONObject(index)
@@ -251,9 +269,9 @@ internal object GlbPreview {
         }
         for (index in 0 until accessors.length()) {
             val accessor = accessors.getJSONObject(index)
+            checkActive()
             val elements = accessor.getInt("count")
-            count += elements
-            require(elements in 1..2_000_000 && count <= 6_000_000) { "Геометрия GLB превышает лимит" }
+            require(elements > 0) { "Некорректный размер атрибута GLB" }
             val component = when (accessor.getInt("componentType")) {
                 5120, 5121 -> 1
                 5122, 5123 -> 2
@@ -270,6 +288,9 @@ internal object GlbPreview {
                 "MAT4" -> component * 16
                 else -> error("Тип атрибута GLB не поддерживается")
             }
+            accessorBytes[index] = elements.toLong() * maxOf(elementSize, Int.SIZE_BYTES)
+            geometryBytes += accessorBytes[index]
+            require(geometryBytes <= maxGeometryBytes) { "Геометрия GLB превышает доступный объём памяти" }
             if (accessor.has("bufferView")) {
                 checkView(accessor.getInt("bufferView"), accessor.optInt("byteOffset"), elements, elementSize, strided = true)
             }
@@ -293,6 +314,7 @@ internal object GlbPreview {
                 require(viewOffset >= 0 && start + sparseCount.toLong() * indexSize <= size)
                 var previous = -1
                 repeat(sparseCount) { index ->
+                    if (index % 1024 == 0) checkActive()
                     val offset = start.toInt() + index * indexSize
                     val value = when (indexSize) {
                         1 -> binary.get(offset).toInt() and 0xff
@@ -304,37 +326,91 @@ internal object GlbPreview {
                 }
             }
         }
+        validatePrimitiveBudget(json.getJSONArray("meshes"), accessorBytes, maxGeometryBytes, checkActive)
         return geometryViews
     }
 
-    private fun write(destination: File, json: String, bytes: Int, binary: (OutputStream) -> Unit) {
-        val text = json.toByteArray(Charsets.UTF_8)
-        val jsonPadding = padding(text.size)
-        val binPadding = padding(bytes)
-        val total = 28L + text.size + jsonPadding + bytes + binPadding
-        require(total <= MAX_MODEL_FILE_BYTES) { "Подготовленная модель превышает лимит" }
-        val header = ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN)
-            .putInt(0x46546C67).putInt(2).putInt(total.toInt()).putInt(text.size + jsonPadding).putInt(JSON_CHUNK)
-        val binHeader = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
-            .putInt(bytes + binPadding).putInt(BIN_CHUNK)
-        destination.outputStream().buffered().use { output ->
-            output.write(header.array())
-            output.write(text)
-            repeat(jsonPadding) { output.write(0x20) }
-            output.write(binHeader.array())
-            binary(output)
-            repeat(binPadding) { output.write(0) }
+    private fun validatePrimitiveBudget(
+        meshes: JSONArray,
+        accessorBytes: LongArray,
+        maxGeometryBytes: Long,
+        checkActive: () -> Unit,
+    ) {
+        var bytes = 0L
+        var primitiveCount = 0
+        fun reserve(index: Int) {
+            require(index in accessorBytes.indices) { "Некорректный атрибут геометрии GLB" }
+            bytes += accessorBytes[index]
+            require(bytes <= maxGeometryBytes) { "Геометрия GLB превышает доступный объём памяти" }
+        }
+        fun reserveAttributes(attributes: JSONObject) {
+            for (name in attributes.keys()) reserve(attributes.getInt(name))
+        }
+        for (mesh in 0 until meshes.length()) {
+            val primitives = meshes.getJSONObject(mesh).getJSONArray("primitives")
+            for (index in 0 until primitives.length()) {
+                checkActive()
+                require(++primitiveCount <= MAX_BLOCKS) { "Слишком много частей геометрии GLB" }
+                val primitive = primitives.getJSONObject(index)
+                reserveAttributes(primitive.getJSONObject("attributes"))
+                if (primitive.has("indices")) reserve(primitive.getInt("indices"))
+                val targets = primitive.optJSONArray("targets") ?: continue
+                for (target in 0 until targets.length()) reserveAttributes(targets.getJSONObject(target))
+            }
+        }
+    }
+
+    private fun write(
+        destination: File,
+        jsonCapacity: Int,
+        limit: Int,
+        checkActive: () -> Unit,
+        binary: (BoundedOutput) -> String,
+    ) {
+        val jsonSize = jsonCapacity + padding(jsonCapacity)
+        val dataStart = 28 + jsonSize
+        require(dataStart < limit) { "Описание модели превышает допустимый размер" }
+        destination.outputStream().use { file ->
+            file.channel.position(dataStart.toLong())
+            val packed = BoundedOutput(file.buffered(), limit - dataStart, checkActive)
+            val text = binary(packed).toByteArray(Charsets.UTF_8)
+            require(text.size <= jsonSize) { "Не удалось сохранить описание модели" }
+            repeat(padding(packed.size)) { packed.write(0) }
+            packed.flush()
+            checkActive()
+            file.channel.position(0)
+            val header = ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN)
+                .putInt(0x46546C67).putInt(2).putInt(dataStart + packed.size).putInt(jsonSize).putInt(JSON_CHUNK)
+            val binHeader = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
+                .putInt(packed.size).putInt(BIN_CHUNK)
+            file.buffered().use { output ->
+                output.write(header.array())
+                output.write(text)
+                val spaces = ByteArray(8192) { 0x20 }
+                var remaining = jsonSize - text.size
+                while (remaining > 0) {
+                    val count = minOf(spaces.size, remaining)
+                    output.write(spaces, 0, count)
+                    remaining -= count
+                }
+                output.write(binHeader.array())
+            }
         }
     }
 
     private fun padding(length: Int): Int = (4 - length % 4) % 4
 
-    private class BoundedOutput(out: OutputStream) : FilterOutputStream(out) {
+    private class BoundedOutput(
+        out: OutputStream,
+        private val limit: Int,
+        private val checkActive: () -> Unit,
+    ) : FilterOutputStream(out) {
+        private val buffer = ByteArray(64 * 1024)
         var size = 0
             private set
 
         private fun reserve(bytes: Int) {
-            require(size.toLong() + bytes <= MAX_MODEL_FILE_BYTES) { "Подготовленная модель превышает лимит" }
+            require(size.toLong() + bytes <= limit) { "Подготовленная модель превышает допустимый размер" }
             size += bytes
         }
 
@@ -349,8 +425,8 @@ internal object GlbPreview {
         }
 
         fun copyFrom(source: ByteBuffer) {
-            val buffer = ByteArray(minOf(64 * 1024, source.remaining()))
             while (source.hasRemaining()) {
+                checkActive()
                 val length = minOf(source.remaining(), buffer.size)
                 source.get(buffer, 0, length)
                 write(buffer, 0, length)
@@ -359,8 +435,8 @@ internal object GlbPreview {
     }
 }
 
-internal fun File.mapModel(): ByteBuffer = inputStream().use { input ->
+internal fun File.mapModel(limit: Int): ByteBuffer = inputStream().use { input ->
     val size = input.channel.size()
-    require(size in 1..MAX_MODEL_FILE_BYTES.toLong()) { "Допустимый размер модели — до 48 МиБ" }
+    require(size in 1..limit.toLong()) { "Недопустимый размер файла модели" }
     input.channel.map(FileChannel.MapMode.READ_ONLY, 0, size)
 }
