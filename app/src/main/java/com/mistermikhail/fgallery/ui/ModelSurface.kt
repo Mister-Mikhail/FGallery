@@ -303,33 +303,31 @@ private class RenderObjects(private val engine: Engine) {
         loading = true
     }
 
-    /** Neutral studio reflections for metals, with broader highlights in roughness mip levels. */
+    /** Neutral studio reflections for metallic surfaces. */
     private fun uploadStudioReflections(texture: Texture) {
-        for (level in 0 until texture.levels) {
-            val edge = texture.getWidth(level)
-            val roughness = level.toDouble() / (texture.levels - 1)
-            val texels = ByteBuffer.allocateDirect(6 * edge * edge * 4)
-            for (face in 0 until 6) {
-                for (row in 0 until edge) {
-                    val v = 2.0 * (row + 0.5) / edge - 1.0
-                    for (column in 0 until edge) {
-                        val u = 2.0 * (column + 0.5) / edge - 1.0
-                        val x = when (face) { 0 -> 1.0; 1 -> -1.0; 5 -> -u; else -> u }
-                        val y = when (face) { 2 -> 1.0; 3 -> -1.0; else -> -v }
-                        val z = when (face) { 0 -> -u; 1 -> u; 2 -> v; 3 -> -v; 4 -> 1.0; else -> -1.0 }
-                        val length = sqrt(x * x + y * y + z * z)
-                        val upper = ((y / length + 1.0) * 0.5) * (1.0 - roughness)
-                        val panel = ((0.38 * x + 0.84 * y + 0.39 * z) / length)
-                            .coerceIn(0.0, 1.0).pow(10.0 - 8.0 * roughness)
-                        val luminance = (72 + 43 * upper + 118 * panel * (1.0 - roughness)).roundToInt().toByte()
-                        texels.put(luminance).put(luminance).put(luminance).put(0xff.toByte())
-                    }
+        val edge = texture.getWidth(0)
+        val texels = ByteBuffer.allocateDirect(6 * edge * edge * 4)
+        for (face in 0 until 6) {
+            for (row in 0 until edge) {
+                val v = 2.0 * (row + 0.5) / edge - 1.0
+                for (column in 0 until edge) {
+                    val u = 2.0 * (column + 0.5) / edge - 1.0
+                    val x = when (face) { 0 -> 1.0; 1 -> -1.0; 5 -> -u; else -> u }
+                    val y = when (face) { 2 -> 1.0; 3 -> -1.0; else -> -v }
+                    val z = when (face) { 0 -> -u; 1 -> u; 2 -> v; 3 -> -v; 4 -> 1.0; else -> -1.0 }
+                    val length = sqrt(x * x + y * y + z * z)
+                    val upper = (y / length + 1.0) * 0.5
+                    val panel = ((0.38 * x + 0.84 * y + 0.39 * z) / length).coerceIn(0.0, 1.0).pow(6)
+                    val luminance = (72 + 43 * upper + 118 * panel).roundToInt().toByte()
+                    texels.put(luminance).put(luminance).put(luminance).put(0xff.toByte())
                 }
             }
-            texels.flip()
-            texture.setImage(engine, level, 0, 0, 0, edge, edge, 6,
-                Texture.PixelBufferDescriptor(texels, Texture.Format.RGBA, Texture.Type.UBYTE))
         }
+        texels.flip()
+        texture.setImage(engine, 0, 0, 0, 0, edge, edge, 6,
+            Texture.PixelBufferDescriptor(texels, Texture.Format.RGBA, Texture.Type.UBYTE))
+        // Filament's Android binding 1.75.1 divides the upload height again above level zero.
+        texture.generateMipmaps(engine)
     }
 
     private fun light(x: Float, y: Float, z: Float, lux: Float) {
