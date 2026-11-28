@@ -3,6 +3,8 @@ package com.mistermikhail.fgallery.ui
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.os.SystemClock
+import android.util.Log
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -30,6 +32,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -50,12 +53,15 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.mistermikhail.fgallery.MainActivity
 import com.mistermikhail.fgallery.data.MediaItem
 import com.mistermikhail.fgallery.data.ModelFormat
+import com.mistermikhail.fgallery.data.models.ModelLoadPhase
 import com.mistermikhail.fgallery.data.models.ModelPreviewCache
 import java.io.File
 import java.nio.ByteBuffer
 import java.text.NumberFormat
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 @Composable
 internal fun ModelViewer(
@@ -70,12 +76,18 @@ internal fun ModelViewer(
     var model by remember(item, attempt) { mutableStateOf<ByteBuffer?>(null) }
     var bounds by remember(item, attempt) { mutableStateOf<ModelDimensions?>(null) }
     var error by remember(item, attempt) { mutableStateOf<String?>(null) }
+    var phase by remember(item, attempt) { mutableStateOf(ModelLoadPhase.READING) }
+    var renderStarted by remember(item, attempt) { mutableLongStateOf(0L) }
     var unit by rememberSaveable(item.uriKey) { mutableStateOf(DimensionUnit.METERS) }
 
     LaunchedEffect(item, attempt, error) {
         if (error != null || model != null) return@LaunchedEffect
         try {
-            model = ModelPreviewCache.load(context.applicationContext, item, format)
+            val prepared = ModelPreviewCache.load(context.applicationContext, item, format) { progress ->
+                withContext(Dispatchers.Main.immediate) { phase = progress }
+            }
+            renderStarted = SystemClock.elapsedRealtime()
+            model = prepared
         } catch (failure: CancellationException) {
             throw failure
         } catch (_: SecurityException) {
@@ -111,7 +123,13 @@ internal fun ModelViewer(
             var surface by remember(data) { mutableStateOf<ModelSurface?>(null) }
             AndroidView(
                 factory = { viewContext ->
-                    ModelSurface(viewContext, data, { bounds = it }) {
+                    ModelSurface(viewContext, data, {
+                        bounds = it
+                        if (renderStarted > 0L) {
+                            Log.i("FGallery3D", "format=$format first_frame_ms=${SystemClock.elapsedRealtime() - renderStarted}")
+                            renderStarted = 0L
+                        }
+                    }) {
                         error = "Не удалось отобразить модель"
                     }.also { surface = it }
                 },
@@ -187,7 +205,21 @@ internal fun ModelViewer(
             }
         }
         if (bounds == null && failure == null) {
-            CircularProgressIndicator(Modifier.align(Alignment.Center))
+            Column(
+                modifier = Modifier.align(Alignment.Center),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                CircularProgressIndicator()
+                Text(
+                    if (data != null) "Отрисовка модели…" else when (phase) {
+                        ModelLoadPhase.READING -> "Чтение файла…"
+                        ModelLoadPhase.PREPARING -> "Подготовка модели…"
+                        ModelLoadPhase.CACHE -> "Открытие из кэша…"
+                    },
+                    color = Color.White,
+                )
+            }
         }
         if (failure != null) {
             Row(

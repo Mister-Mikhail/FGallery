@@ -2,6 +2,7 @@ package com.mistermikhail.fgallery.data
 
 import com.mistermikhail.fgallery.data.models.StlMesh
 import com.mistermikhail.fgallery.data.models.ModelLimits
+import com.mistermikhail.fgallery.data.models.asInputStream
 import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -49,15 +50,19 @@ class StlMeshTest {
             override fun write(value: Int) { total++ }
             override fun write(buffer: ByteArray, offset: Int, length: Int) { total += length }
         }
-        val mesh = StlMesh.write(bytes, output, ModelLimits.standard.stlTriangles) {}
+        val mesh = StlMesh.write(bytes.duplicate().asInputStream(), bytes.remaining().toLong(),
+            output, ModelLimits.standard.stlTriangles) {}
         assertEquals(count, mesh.triangleCount)
         assertEquals(72L * count, total)
         assertArrayEquals(floatArrayOf(6f, 3f, 0f), mesh.max, 0f)
-        assertThrows(IllegalArgumentException::class.java) { StlMesh.write(bytes, output, count - 1) {} }
+        assertThrows(IllegalArgumentException::class.java) {
+            StlMesh.write(bytes.duplicate().asInputStream(), bytes.remaining().toLong(), output, count - 1) {}
+        }
     }
 
     private fun parse(data: ByteBuffer): StlMesh =
-        StlMesh.write(data, OutputStream.nullOutputStream(), ModelLimits.standard.stlTriangles) {}
+        StlMesh.write(data.duplicate().asInputStream(), data.remaining().toLong(),
+            OutputStream.nullOutputStream(), ModelLimits.standard.stlTriangles) {}
 
     private fun assertTriangle(mesh: StlMesh) {
         assertEquals(1, mesh.triangleCount)

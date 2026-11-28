@@ -18,6 +18,7 @@ import androidx.core.content.FileProvider
 import com.mistermikhail.fgallery.data.MediaItem
 import com.mistermikhail.fgallery.data.MediaKind
 import com.mistermikhail.fgallery.data.ModelFormat
+import com.mistermikhail.fgallery.data.models.ModelLoadPhase
 import com.mistermikhail.fgallery.data.models.ModelPreviewCache
 import com.mistermikhail.fgallery.ui.ModelViewer
 import java.io.ByteArrayOutputStream
@@ -109,6 +110,34 @@ class ModelViewerTest {
 
     @Test fun binaryStlWithOneMillionTrianglesDrawsTheCompleteMesh() {
         assertLargeModel(ModelFormat.STL, width = 800, height = 625, bounds = "800 × 625 × 0 ед. модели")
+    }
+
+    @Test fun providerWithoutIndexedTimestampReusesAValidatedGlbAndRejectsAStaleCacheEntry() = runBlocking {
+        val file = File.createTempFile("model-provider-", ".glb", context.cacheDir)
+        try {
+            writeDenseModel(file, ModelFormat.GLB, width = 2, height = 3)
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+            val model = item(file, uri).copy(dateModifiedMillis = 0)
+            val originalTimestamp = file.lastModified()
+            val phases = mutableListOf<ModelLoadPhase>()
+            suspend fun load(): ByteArray {
+                phases.clear()
+                val prepared = ModelPreviewCache.load(context, model, ModelFormat.GLB) { phases += it }
+                return ByteArray(prepared.remaining()).also { prepared.get(it) }
+            }
+            assertArrayEquals(file.readBytes(), load())
+            assertEquals(listOf(ModelLoadPhase.READING, ModelLoadPhase.PREPARING), phases)
+            assertArrayEquals(file.readBytes(), load())
+            assertEquals(listOf(ModelLoadPhase.READING, ModelLoadPhase.CACHE), phases)
+            writeDenseModel(file, ModelFormat.GLB, width = 3, height = 2)
+            assertEquals(model.sizeBytes, file.length())
+            assertTrue(file.setLastModified(originalTimestamp))
+            assertArrayEquals(file.readBytes(), load())
+            assertEquals(listOf(ModelLoadPhase.READING, ModelLoadPhase.PREPARING), phases)
+        } finally {
+            file.delete()
+        }
+        Unit
     }
 
     private fun assertLargeModel(format: ModelFormat, width: Int, height: Int, bounds: String) {

@@ -1,7 +1,10 @@
 package com.mistermikhail.fgallery.data.models
 
-import java.io.BufferedReader
+import java.io.InputStream
+import java.io.InputStreamReader
 import java.io.OutputStream
+import java.io.PushbackInputStream
+import java.io.Reader
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.abs
@@ -19,23 +22,37 @@ internal data class StlMesh(
         private const val TRIANGLE_BYTES = 50
 
         /** Writes interleaved glTF vertices without retaining the STL mesh in the heap. */
-        fun write(data: ByteBuffer, output: OutputStream, maxTriangles: Int, checkActive: () -> Unit): StlMesh {
-            val input = data.slice().order(ByteOrder.LITTLE_ENDIAN)
-            val declared = if (input.remaining() >= HEADER_BYTES) input.getInt(80).toUInt().toLong() else 0L
-            val binary = declared > 0 && HEADER_BYTES + TRIANGLE_BYTES * declared == input.remaining().toLong()
+        fun write(source: InputStream, size: Long, output: OutputStream, maxTriangles: Int, checkActive: () -> Unit): StlMesh {
+            val input = PushbackInputStream(source.buffered(), HEADER_BYTES)
+            val header = ByteArray(HEADER_BYTES)
+            val headerSize = input.readBlock(header, header.size)
+            val declared = if (headerSize == HEADER_BYTES)
+                ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN).getInt(80).toUInt().toLong() else 0L
+            val binary = declared > 0 && HEADER_BYTES + TRIANGLE_BYTES * declared == size
             val writer = VertexWriter(output)
             val facet = FloatArray(12)
             if (binary) {
                 require(declared <= maxTriangles) { "В STL больше ${maxTriangles.formatTriangleCount()} треугольников" }
-                input.position(HEADER_BYTES)
-                repeat(declared.toInt()) { index ->
-                    if (index % 1024 == 0) checkActive()
-                    for (component in facet.indices) facet[component] = input.float
-                    input.short // Attribute count.
-                    writer.add(facet)
+                val block = ByteArray(TRIANGLE_BYTES * 1024)
+                val words = ByteBuffer.wrap(block).order(ByteOrder.LITTLE_ENDIAN)
+                var remaining = declared.toInt()
+                while (remaining > 0) {
+                    checkActive()
+                    val count = minOf(remaining, block.size / TRIANGLE_BYTES)
+                    val bytes = count * TRIANGLE_BYTES
+                    require(input.readBlock(block, bytes) == bytes) { "STL обрывается до конца модели" }
+                    words.position(0)
+                    repeat(count) {
+                        for (component in facet.indices) facet[component] = words.float
+                        words.short // Attribute count.
+                        writer.add(facet)
+                    }
+                    remaining -= count
                 }
+                require(input.read() == -1) { "Размер STL изменился во время чтения" }
             } else {
-                input.asInputStream().bufferedReader(Charsets.US_ASCII).use { reader ->
+                input.unread(header, 0, headerSize)
+                InputStreamReader(input, Charsets.US_ASCII).let { reader ->
                     val tokens = StlTokens(reader)
                     tokens.expect("solid")
                     tokens.skipName()
@@ -64,20 +81,47 @@ internal data class StlMesh(
             checkActive()
             return writer.finish()
         }
+
+        private fun InputStream.readBlock(bytes: ByteArray, count: Int): Int {
+            var filled = 0
+            while (filled < count) {
+                val countRead = read(bytes, filled, count - filled)
+                if (countRead < 0) break
+                if (countRead == 0) {
+                    val byte = read()
+                    if (byte < 0) break
+                    bytes[filled++] = byte.toByte()
+                } else {
+                    filled += countRead
+                }
+            }
+            return filled
+        }
     }
 
-    private class StlTokens(private val reader: BufferedReader) {
-        private var current = reader.read()
+    private class StlTokens(private val reader: Reader) {
+        private val buffer = CharArray(16 * 1024)
+        private var offset = 0
+        private var length = 0
+        private var current = readChar()
         private val token = StringBuilder()
 
+        private fun readChar(): Int {
+            if (offset == length) {
+                length = reader.read(buffer)
+                offset = 0
+            }
+            return if (length <= 0) -1 else buffer[offset++].code
+        }
+
         fun next(): String {
-            while (current != -1 && current.toChar().isWhitespace()) current = reader.read()
+            while (current != -1 && current.toChar().isWhitespace()) current = readChar()
             require(current != -1) { "STL обрывается до конца модели" }
             token.clear()
             while (current != -1 && !current.toChar().isWhitespace()) {
                 require(token.length < 128) { "Некорректное значение в STL" }
                 token.append(current.toChar())
-                current = reader.read()
+                current = readChar()
             }
             return token.toString()
         }
@@ -90,7 +134,7 @@ internal data class StlMesh(
             var length = 0
             while (current != -1 && current != '\n'.code) {
                 require(length++ < 4096) { "Некорректное имя STL" }
-                current = reader.read()
+                current = readChar()
             }
         }
 

@@ -5,6 +5,7 @@ import android.graphics.BitmapFactory
 import com.mistermikhail.fgallery.data.GlbHeader
 import java.io.File
 import java.io.FilterOutputStream
+import java.io.InputStream
 import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -28,7 +29,8 @@ internal object GlbPreview {
         "KHR_materials_volume", "KHR_lights_punctual",
     )
 
-    fun prepare(source: ByteBuffer, output: File, limits: ModelLimits, checkActive: () -> Unit) {
+    /** Returns true when preparation produced a new file, or false to reuse the validated staged GLB. */
+    fun prepare(source: ByteBuffer, output: File, limits: ModelLimits, checkActive: () -> Unit): Boolean {
         limits.checkSource(source.remaining().toLong())
         val (json, binary) = parse(source)
         val views = json.optJSONArray("bufferViews") ?: error("GLB не содержит геометрию")
@@ -47,9 +49,9 @@ internal object GlbPreview {
             }
         }
 
-        validateScene(json)
+        val changedScene = validateScene(json)
         val geometryViews = validateAccessors(json, views, binary, declaredSize, limits.geometryBytes, checkActive)
-        stripExtras(json)
+        val removedExtras = stripExtras(json)
         val images = json.optJSONArray("images") ?: JSONArray()
         require(images.length() <= 128) { "Слишком много текстур GLB" }
         val textures = mutableMapOf<Int, Texture>()
@@ -73,6 +75,10 @@ internal object GlbPreview {
         }
         val imageTextures = (0 until images.length()).map { textures.getValue(images.getJSONObject(it).getInt("bufferView")) }
         val textureEdge = textureEdge(imageTextures, limits)
+        if (!changedScene && !removedExtras && source.remaining() <= limits.preparedBytes &&
+            imageTextures.all { it.sample(textureEdge) == 1 }) {
+            return false
+        }
         // Reserve room for updated byte offsets and MIME strings before writing the single BIN chunk.
         val jsonCapacity = json.toString().toByteArray(Charsets.UTF_8).size + 32 * views.length() + 16 * images.length() + 128
         write(output, jsonCapacity, limits.preparedBytes, checkActive) { packed ->
@@ -116,6 +122,7 @@ internal object GlbPreview {
             buffer.put("byteLength", packed.size)
             json.toString()
         }
+        return true
     }
 
     private data class Texture(val mime: String, val width: Int, val height: Int) {
@@ -143,10 +150,10 @@ internal object GlbPreview {
         return duplicate().apply { position(offset); limit(offset + view.getInt("byteLength")) }.slice()
     }
 
-    fun writeStl(source: ByteBuffer, output: File, limits: ModelLimits, checkActive: () -> Unit) {
-        limits.checkSource(source.remaining().toLong())
+    fun writeStl(source: InputStream, sourceBytes: Long, output: File, limits: ModelLimits, checkActive: () -> Unit) {
+        limits.checkSource(sourceBytes)
         write(output, 2048, limits.preparedBytes, checkActive) { stream ->
-            val mesh = StlMesh.write(source, stream, limits.stlTriangles, checkActive)
+            val mesh = StlMesh.write(source, sourceBytes, stream, limits.stlTriangles, checkActive)
             val min = mesh.min.joinToString(",")
             val max = mesh.max.joinToString(",")
             val count = mesh.triangleCount * 3
@@ -204,7 +211,7 @@ internal object GlbPreview {
         require(!quoted && depth == 0) { "Повреждённое описание GLB" }
     }
 
-    private fun validateScene(json: JSONObject) {
+    private fun validateScene(json: JSONObject): Boolean {
         val used = json.optJSONArray("extensionsUsed") ?: JSONArray()
         val required = json.optJSONArray("extensionsRequired") ?: JSONArray()
         for (index in 0 until used.length()) {
@@ -216,7 +223,8 @@ internal object GlbPreview {
             require(extension in supportedRequiredExtensions) { "Расширение GLB не поддерживается: $extension" }
         }
         val scenes = json.getJSONArray("scenes")
-        val scene = scenes.getJSONObject(json.optInt("scene", 0))
+        val selectedScene = json.optInt("scene", 0)
+        val scene = scenes.getJSONObject(selectedScene)
         val nodes = json.getJSONArray("nodes")
         val meshCount = json.getJSONArray("meshes").length()
         require(nodes.length() in 1..8192 && meshCount in 1..8192) { "Слишком сложная сцена GLB" }
@@ -231,19 +239,23 @@ internal object GlbPreview {
         }
         val roots = scene.getJSONArray("nodes")
         for (root in 0 until roots.length()) visit(roots.getInt(root), 0)
+        if (scenes.length() == 1 && selectedScene == 0) return false
         // Filament otherwise includes all scenes in its aggregate world-space bounds.
         json.put("scenes", JSONArray().put(scene))
         json.put("scene", 0)
+        return true
     }
 
-    private fun stripExtras(value: Any) {
+    private fun stripExtras(value: Any): Boolean {
+        var changed = false
         when (value) {
             is JSONObject -> {
-                value.remove("extras")
-                value.keys().forEach { stripExtras(value.get(it)) }
+                changed = value.remove("extras") != null
+                value.keys().forEach { if (stripExtras(value.get(it))) changed = true }
             }
-            is JSONArray -> for (index in 0 until value.length()) stripExtras(value.get(index))
+            is JSONArray -> for (index in 0 until value.length()) if (stripExtras(value.get(index))) changed = true
         }
+        return changed
     }
 
     private fun validateAccessors(
