@@ -25,7 +25,7 @@ import kotlinx.coroutines.withContext
 internal enum class ModelLoadPhase { READING, PREPARING, CACHE }
 
 internal object ModelPreviewCache {
-    private const val VERSION = 4
+    private const val VERSION = 3
     private const val DISK_QUOTA = 384_000_000L
     private val preparation = Mutex()
 
