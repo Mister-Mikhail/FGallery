@@ -60,6 +60,11 @@
     public void setLatLong(double, double);
 }
 
+# The model association fixture gives a generic file URI its provider display name.
+-keepclassmembers class androidx.core.content.FileProvider {
+    public static android.net.Uri getUriForFile(android.content.Context, java.lang.String, java.io.File, java.lang.String);
+}
+
 # The cleanup latency regression holds the same Room writer from the test APK.
 -keepclassmembers class androidx.room.RoomDatabase {
     public void runInTransaction(java.lang.Runnable);
