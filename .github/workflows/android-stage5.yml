@@ -17,6 +17,7 @@ on:
       - fix/model-file-associations
       - fix/large-model-viewer
       - fix/model-open-performance
+      - fix/large-scene-viewer
   pull_request:
     branches:
       - main
