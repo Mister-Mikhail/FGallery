@@ -48,19 +48,35 @@
                 <data android:mimeType="application/x-dcraw" />
                 <data android:mimeType="application/x-avi" />
                 <data android:mimeType="application/vnd.ms-asf" />
+            </intent-filter>
+            <!-- A MIME-only filter also matches lookups made before a file URI is attached. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="model/gltf-binary" />
                 <data android:mimeType="application/x-glb" />
+                <data android:mimeType="application/gltf-binary" />
                 <data android:mimeType="model/stl" />
                 <data android:mimeType="model/x.stl-ascii" />
                 <data android:mimeType="model/x.stl-binary" />
                 <data android:mimeType="application/sla" />
+                <data android:mimeType="application/stl" />
                 <data android:mimeType="application/x-stl" />
+                <data android:mimeType="application/vnd.ms-pki.stl" />
             </intent-filter>
         </activity>
         <!-- Android 12 added literal path suffix matching. Enable this alias only where the
              system can limit generic VIEW requests to model filenames. -->
         <activity-alias android:name=".ModelFileAssociation" android:targetActivity=".MainActivity"
-            android:enabled="@bool/model_suffix_association" android:exported="true">
+            android:enabled="@bool/model_suffix_association" android:exported="true"
+            android:label="@string/model_file_association">
+            <!-- An opaque content URI can only be classified after opening the document. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/octet-stream" />
+                <data android:mimeType="binary/octet-stream" />
+            </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -71,9 +87,6 @@
                 <data android:pathSuffix=".STL" />
                 <data android:pathSuffix=".glb" />
                 <data android:pathSuffix=".GLB" />
-                <data android:mimeType="application/octet-stream" />
-                <data android:mimeType="binary/octet-stream" />
-                <data android:mimeType="application/vnd.ms-pki.stl" />
                 <data android:mimeType="text/plain" />
             </intent-filter>
             <intent-filter>

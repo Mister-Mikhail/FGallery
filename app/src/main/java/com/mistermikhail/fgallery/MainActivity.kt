@@ -127,18 +127,32 @@ private sealed interface PendingWriteOperation {
 
 class MainActivity : ComponentActivity() {
     private val viewModel: GalleryViewModel by viewModels()
-    private val externalViewUri = mutableStateOf<Uri?>(null)
+    private class ExternalView(val uri: Uri, val mimeType: String?, val modelsOnly: Boolean)
+    private val externalView = mutableStateOf<ExternalView?>(null)
+
+    private fun receiveExternalView(source: Intent?) {
+        if (source?.action != Intent.ACTION_VIEW) return
+        val uri = source.data
+            ?: source.clipData?.takeIf { it.itemCount == 1 }?.getItemAt(0)?.uri
+            ?: runCatching {
+                androidx.core.content.IntentCompat.getParcelableExtra(source, Intent.EXTRA_STREAM, Uri::class.java)
+            }.getOrNull()
+            ?: return
+        if (uri.scheme != "content" && uri.scheme != "file") return
+        val modelsOnly = (source.component ?: componentName).className == "$packageName.ModelFileAssociation"
+        externalView.value = ExternalView(uri, source.type, modelsOnly)
+    }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (intent.action == Intent.ACTION_VIEW) externalViewUri.value = intent.data
+        receiveExternalView(intent)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        if (intent?.action == Intent.ACTION_VIEW) externalViewUri.value = intent?.data
+        receiveExternalView(intent)
         setContent {
             FGalleryTheme {
                 CompositionLocalProvider(LocalViewerTiles provides remember { ViewerTiles() }) { FGalleryRoot(viewModel) }
@@ -158,12 +172,12 @@ class MainActivity : ComponentActivity() {
         }
         var selectedItem by remember { mutableStateOf<MediaItem?>(null) }
         var skipViewerCloseAnimation by remember { mutableStateOf(false) }
-        val incomingUri by externalViewUri
-        LaunchedEffect(incomingUri) {
-            val uri = incomingUri ?: return@LaunchedEffect
+        val incomingView by externalView
+        LaunchedEffect(incomingView) {
+            val request = incomingView ?: return@LaunchedEffect
+            val uri = request.uri
             // Keep the intent key stable while resolving the document. Clearing it here
             // cancels this LaunchedEffect on recomposition before PDF/SVG can open.
-            val incomingType = intent?.type
             runCatching {
                 val metadata = withContext(Dispatchers.IO) {
                     var displayName = uri.lastPathSegment?.substringAfterLast('/') ?: "Файл"
@@ -182,14 +196,17 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     val reportedType = contentResolver.getType(uri)
-                    val model = ModelFormat.from(displayName, incomingType)
+                    val model = ModelFormat.from(displayName, request.mimeType)
                         ?: ModelFormat.from(uri.path.orEmpty().substringAfterLast('/'), reportedType)
-                    val mime = model?.mimeType ?: reportedType ?: incomingType
+                    val mime = model?.mimeType ?: reportedType ?: request.mimeType
                     Triple(displayName, size, mime)
                 }
                 val (name, size, mime) = metadata
                 val kind = com.mistermikhail.fgallery.data.ExternalMediaKind.classify(name, mime)
                     ?: throw IllegalArgumentException("Формат файла не поддерживается: $name")
+                if (request.modelsOnly && kind != MediaKind.MODEL) {
+                    throw IllegalArgumentException("Для этого способа открытия выберите модель STL или GLB")
+                }
                 val item = MediaItem(
                     id = uri.toString().hashCode().toLong(), uri = uri, name = name,
                     mimeType = if (kind == MediaKind.MODEL) ModelFormat.from(name, mime)?.mimeType else mime,
@@ -197,14 +214,15 @@ class MainActivity : ComponentActivity() {
                     width = 0, height = 0, durationMillis = 0L, album = "",
                     relativePath = "", sizeBytes = size,
                 )
-                selectedItem = state.allItems.firstOrNull { it.uriKey == item.uriKey } ?: item
+                selectedItem = state.allItems.firstOrNull { it.uriKey == item.uriKey && it.kind == kind } ?: item
             }.onFailure {
+                if (it is kotlinx.coroutines.CancellationException) throw it
                 Toast.makeText(this@MainActivity,
                     "Не удалось открыть файл: ${it.localizedMessage ?: "нет доступа"}", Toast.LENGTH_LONG).show()
             }
             // Consume only the URI processed by this effect; a newer ACTION_VIEW
             // delivered through onNewIntent must remain pending.
-            if (externalViewUri.value == uri) externalViewUri.value = null
+            if (externalView.value === request) externalView.value = null
         }
         // Save only the stable URI key: MediaItem itself is not Bundle-saveable.
         // Keep the existing object while scanning, so a refresh cannot close the viewer.

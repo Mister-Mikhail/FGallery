@@ -157,11 +157,6 @@ fun MediaDetailsSheet(
                     modifier = Modifier.padding(vertical = 12.dp),
                 )
             } else {
-                loaded.captureLocation?.let {
-                    CaptureLocationSection(it) {
-                        requestLocation.launch(Manifest.permission.ACCESS_MEDIA_LOCATION)
-                    }
-                }
                 loaded.sections.forEachIndexed { sectionIndex, section ->
                     if (sectionIndex > 0) {
                         HorizontalDivider(
@@ -196,6 +191,11 @@ fun MediaDetailsSheet(
                                 modifier = Modifier.weight(0.58f),
                             )
                         }
+                    }
+                }
+                loaded.captureLocation?.let {
+                    CaptureLocationSection(it) {
+                        requestLocation.launch(Manifest.permission.ACCESS_MEDIA_LOCATION)
                     }
                 }
             }

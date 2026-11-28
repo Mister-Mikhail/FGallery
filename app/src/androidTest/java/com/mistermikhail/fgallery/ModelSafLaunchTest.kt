@@ -1,5 +1,6 @@
 package com.mistermikhail.fgallery
 
+import android.content.ClipData
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -9,6 +10,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.core.content.FileProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import com.mistermikhail.fgallery.data.DocumentLibrary
@@ -16,10 +18,12 @@ import com.mistermikhail.fgallery.data.MediaKind
 import com.mistermikhail.fgallery.data.ModelFormat
 import com.mistermikhail.fgallery.data.StorageAccess
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
-import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
@@ -27,18 +31,66 @@ class ModelSafLaunchTest {
     @get:Rule val rule = createEmptyComposeRule()
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
 
-    @Test fun genericModelFilesAppearInTheChooserWithoutClaimingUnrelatedFiles() {
-        fun resolve(uri: String, type: String?) = Intent(Intent.ACTION_VIEW).setPackage(context.packageName)
-            .setDataAndType(Uri.parse(uri), type)
-            .resolveActivity(context.packageManager)
+    @Test fun systemRegistersMimeOnlyAndOpaqueModelIntents() {
+        fun candidates(path: String?, type: String?) = context.packageManager.queryIntentActivities(
+            Intent(Intent.ACTION_VIEW).setDataAndType(path?.let(Uri::parse), type),
+            PackageManager.MATCH_DEFAULT_ONLY,
+        ).filter { it.activityInfo.packageName == context.packageName }.map { it.activityInfo.name }
+        val main = MainActivity::class.java.name
+        val association = "${context.packageName}.ModelFileAssociation"
+        val mimeTypes = listOf("model/stl", "application/vnd.ms-pki.stl", "model/gltf-binary", "application/x-glb")
+        val opaque = "content://com.sec.android.app.myfiles.FileProvider/document/42"
+        for (type in mimeTypes) {
+            assertEquals(listOf(main), candidates(null, type))
+            assertEquals(listOf(main), candidates(opaque, type))
+        }
+        assertEquals(listOf(association), candidates(null, "application/octet-stream"))
+        assertEquals(listOf(association), candidates(opaque, "application/octet-stream"))
         val documents = "content://com.android.externalstorage.documents/document/"
-        assertNotNull(resolve(documents + "primary%3ADownload%2Fpart.v2.stl", "application/octet-stream"))
-        assertNotNull(resolve(documents + "primary%3ADownload%2Fscene.GLB", "application/octet-stream"))
-        assertNotNull(resolve(documents + "primary%3ADownload%2Fpart.stl", "application/vnd.ms-pki.stl"))
-        assertNotNull(resolve(documents + "primary%3ADownload%2Fscene.glb", null))
-        assertNotNull(resolve("content://model.provider/item/42", "application/x-glb"))
-        assertNull(resolve(documents + "primary%3ADownload%2Farchive.zip", "application/octet-stream"))
-        assertNull(resolve(documents + "primary%3ADownload%2Fpart.stl.exe", "application/octet-stream"))
+        assertEquals(listOf(association), candidates(documents + "primary%3ADownload%2Fpart.v2.stl", "text/plain"))
+        assertEquals(listOf(association), candidates(documents + "primary%3ADownload%2Fscene.glb", null))
+        assertTrue(candidates(documents + "primary%3ADownload%2Farchive.zip", "application/zip").isEmpty())
+        assertTrue(candidates("https://example.com/scene.glb", "model/gltf-binary").isEmpty())
+    }
+
+    @Test fun opaqueOctetStreamOpensGlbAndStlByProviderDisplayName() {
+        val glb = File.createTempFile("external-model-", ".bin", context.cacheDir)
+        val stl = File.createTempFile("external-model-", ".bin", context.cacheDir)
+        val onboarding = context.getSharedPreferences("fgallery_onboarding", 0)
+        val onboardingCompleted = onboarding.getBoolean("access_wizard_completed", false)
+        try {
+            writeTexturedModelFixture(glb)
+            val triangle = ByteBuffer.allocate(134).order(ByteOrder.LITTLE_ENDIAN)
+            triangle.position(80)
+            triangle.putInt(1)
+            floatArrayOf(0f, 0f, 1f, -3f, -2f, 0f, 3f, -2f, 0f, 0f, 2f, 0f).forEach { triangle.putFloat(it) }
+            triangle.putShort(0)
+            stl.writeBytes(triangle.array())
+            onboarding.edit().putBoolean("access_wizard_completed", true).commit()
+
+            for ((file, displayName) in listOf(glb to "Сцена.glb", stl to "Деталь.stl")) {
+                val original = file.readBytes()
+                val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file, displayName)
+                assertTrue(uri.path.orEmpty().endsWith(".bin"))
+                val external = Intent(Intent.ACTION_VIEW).setPackage(context.packageName)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                if (file == stl) {
+                    external.type = "application/octet-stream"
+                    external.clipData = ClipData.newRawUri(displayName, uri)
+                } else {
+                    external.setDataAndType(uri, "application/octet-stream")
+                }
+                ActivityScenario.launch<MainActivity>(external).use {
+                    rule.waitUntil(22_000) { rule.onAllNodesWithTag("model-ready").fetchSemanticsNodes().isNotEmpty() }
+                    rule.onNodeWithText(displayName).assertIsDisplayed()
+                }
+                assertArrayEquals(original, file.readBytes())
+            }
+        } finally {
+            onboarding.edit().putBoolean("access_wizard_completed", onboardingCompleted).commit()
+            glb.delete()
+            stl.delete()
+        }
     }
 
     @Test fun safImportAndExternalViewOpenModelOutsideCatalog() {

@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.provider.MediaStore
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
@@ -26,6 +27,7 @@ import com.mistermikhail.fgallery.ui.CaptureLocationSection
 import java.io.File
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
@@ -48,8 +50,11 @@ class CaptureLocationTest {
 
         rule.setContent { MediaDetailsSheet(item, {}) }
         rule.waitUntil(8_000) { rule.onAllNodesWithText(expected).fetchSemanticsNodes().isNotEmpty() }
-        rule.onNodeWithText("Место съёмки").assertIsDisplayed()
-        rule.onNodeWithText(expected).assertIsDisplayed()
+        val fileSection = rule.onNodeWithText("Файл")
+        val locationSection = rule.onNodeWithText("Место съёмки")
+        fileSection.assertIsDisplayed()
+        assertTrue(fileSection.getUnclippedBoundsInRoot().top < locationSection.getUnclippedBoundsInRoot().top)
+        rule.onNodeWithText(expected).performScrollTo().assertIsDisplayed()
         rule.onNodeWithTag("capture-location-map").performScrollTo().assertIsDisplayed()
     }
 
