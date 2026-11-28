@@ -53,6 +53,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.mistermikhail.fgallery.MainActivity
 import com.mistermikhail.fgallery.data.MediaItem
 import com.mistermikhail.fgallery.data.ModelFormat
+import com.mistermikhail.fgallery.data.models.GlbPreview
 import com.mistermikhail.fgallery.data.models.ModelLoadPhase
 import com.mistermikhail.fgallery.data.models.ModelPreviewCache
 import java.io.File
@@ -74,6 +75,7 @@ internal fun ModelViewer(
     val format = ModelFormat.from(item.name, item.mimeType) ?: return
     var attempt by remember(item) { mutableIntStateOf(0) }
     var model by remember(item, attempt) { mutableStateOf<ByteBuffer?>(null) }
+    var reducedStl by remember(item, attempt) { mutableStateOf(false) }
     var bounds by remember(item, attempt) { mutableStateOf<ModelDimensions?>(null) }
     var error by remember(item, attempt) { mutableStateOf<String?>(null) }
     var phase by remember(item, attempt) { mutableStateOf(ModelLoadPhase.READING) }
@@ -86,16 +88,20 @@ internal fun ModelViewer(
             val prepared = ModelPreviewCache.load(context.applicationContext, item, format) { progress ->
                 withContext(Dispatchers.Main.immediate) { phase = progress }
             }
+            if (format == ModelFormat.STL) {
+                reducedStl = withContext(Dispatchers.IO) { GlbPreview.isReducedStlPreview(prepared) }
+            }
             renderStarted = SystemClock.elapsedRealtime()
             model = prepared
         } catch (failure: CancellationException) {
             throw failure
-        } catch (_: SecurityException) {
-            error = "Нет доступа к файлу модели"
-        } catch (failure: IllegalArgumentException) {
-            error = failure.message?.take(140) ?: "Некорректная модель"
-        } catch (_: Exception) {
-            error = "Не удалось прочитать модель"
+        } catch (failure: Exception) {
+            Log.w("FGallery3D", "format=$format phase=$phase model preparation failed", failure)
+            error = when (failure) {
+                is SecurityException -> "Нет доступа к файлу модели"
+                is IllegalArgumentException -> failure.message?.take(140) ?: "Некорректная модель"
+                else -> "Не удалось прочитать модель"
+            }
         }
     }
     LaunchedEffect(item, attempt, model == null, bounds) {
@@ -178,6 +184,13 @@ internal fun ModelViewer(
                     Text(formatDimensions(dimensions, unit.takeIf { format == ModelFormat.GLB }),
                         color = Color.White, style = MaterialTheme.typography.bodyMedium,
                         modifier = Modifier.testTag("model-ready"))
+                    if (reducedStl) {
+                        Text(
+                            "Облегчённое превью STL · часть граней скрыта",
+                            color = Color.White,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
                     Row(
                         Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceEvenly,

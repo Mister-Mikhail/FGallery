@@ -13,6 +13,7 @@ import com.google.android.filament.IndirectLight
 import com.google.android.filament.LightManager
 import com.google.android.filament.Renderer
 import com.google.android.filament.SwapChain
+import com.google.android.filament.Texture
 import com.google.android.filament.Viewport
 import com.google.android.filament.gltfio.AssetLoader
 import com.google.android.filament.gltfio.FilamentAsset
@@ -23,6 +24,8 @@ import java.nio.ByteBuffer
 import kotlin.math.PI
 import kotlin.math.atan
 import kotlin.math.cos
+import kotlin.math.pow
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.math.tan
@@ -263,6 +266,7 @@ private class RenderObjects(private val engine: Engine) {
     var dimensions: ModelDimensions? = null
         private set
     private var fill: IndirectLight? = null
+    private var reflections: Texture? = null
     private val lights = mutableListOf<Int>()
 
     fun load(model: ByteBuffer) {
@@ -286,13 +290,46 @@ private class RenderObjects(private val engine: Engine) {
                 -x * scale, -y * scale, -z * scale, 1f,
             ),
         )
-        fill = IndirectLight.Builder().irradiance(1, floatArrayOf(0.65f, 0.65f, 0.65f))
+        val studio = Texture.Builder().width(32).height(32).levels(6)
+            .sampler(Texture.Sampler.SAMPLER_CUBEMAP).format(Texture.InternalFormat.RGBA8).build(engine)
+        reflections = studio
+        uploadStudioReflections(studio)
+        fill = IndirectLight.Builder().reflections(studio).irradiance(1, floatArrayOf(0.65f, 0.65f, 0.65f))
             .intensity(24_000f).build(engine)
         scene.indirectLight = fill
         light(-0.6f, -0.9f, -0.5f, 75_000f)
         light(0.7f, 0.2f, 0.9f, 35_000f)
         check(resources.asyncBeginLoad(loaded)) { "Could not load the asset resources" }
         loading = true
+    }
+
+    /** Neutral studio reflections for metals, with broader highlights in roughness mip levels. */
+    private fun uploadStudioReflections(texture: Texture) {
+        for (level in 0 until texture.levels) {
+            val edge = texture.getWidth(level)
+            val roughness = level.toDouble() / (texture.levels - 1)
+            val texels = ByteBuffer.allocateDirect(6 * edge * edge * 4)
+            for (face in 0 until 6) {
+                for (row in 0 until edge) {
+                    val v = 2.0 * (row + 0.5) / edge - 1.0
+                    for (column in 0 until edge) {
+                        val u = 2.0 * (column + 0.5) / edge - 1.0
+                        val x = when (face) { 0 -> 1.0; 1 -> -1.0; 5 -> -u; else -> u }
+                        val y = when (face) { 2 -> 1.0; 3 -> -1.0; else -> -v }
+                        val z = when (face) { 0 -> -u; 1 -> u; 2 -> v; 3 -> -v; 4 -> 1.0; else -> -1.0 }
+                        val length = sqrt(x * x + y * y + z * z)
+                        val upper = ((y / length + 1.0) * 0.5) * (1.0 - roughness)
+                        val panel = ((0.38 * x + 0.84 * y + 0.39 * z) / length)
+                            .coerceIn(0.0, 1.0).pow(10.0 - 8.0 * roughness)
+                        val luminance = (72 + 43 * upper + 118 * panel * (1.0 - roughness)).roundToInt().toByte()
+                        texels.put(luminance).put(luminance).put(luminance).put(0xff.toByte())
+                    }
+                }
+            }
+            texels.flip()
+            texture.setImage(engine, level, 0, 0, 0, edge, edge, 6,
+                Texture.PixelBufferDescriptor(texels, Texture.Format.RGBA, Texture.Type.UBYTE))
+        }
     }
 
     private fun light(x: Float, y: Float, z: Float, lux: Float) {
@@ -328,6 +365,7 @@ private class RenderObjects(private val engine: Engine) {
         engine.destroyView(view)
         engine.destroyScene(scene)
         fill?.let(engine::destroyIndirectLight)
+        reflections?.let(engine::destroyTexture)
         lights.forEach { entity ->
             engine.destroyEntity(entity)
             entities.destroy(entity)
@@ -361,7 +399,7 @@ private class OrbitCamera {
         offsetX = (offsetX + horizontal * cos(yaw) - vertical * sin(pitch) * sin(yaw)).coerceIn(-30.0, 30.0)
         offsetY = (offsetY + vertical * cos(pitch)).coerceIn(-30.0, 30.0)
         offsetZ = (offsetZ - horizontal * sin(yaw) - vertical * sin(pitch) * cos(yaw)).coerceIn(-30.0, 30.0)
-        scale = (scale / zoom).coerceIn(0.12, 20.0)
+        scale = (scale / zoom).coerceIn(0.008, 20.0)
     }
 
     fun fit(resetAngles: Boolean) {
@@ -379,7 +417,8 @@ private class OrbitCamera {
         val vertical = fov * PI / 360
         val horizontal = atan(tan(vertical) * aspect)
         distance = 1.08 * scale / sin(minOf(vertical, horizontal))
-        camera.setProjection(fov, aspect, 0.02, maxOf(100.0, distance + 100), Camera.Fov.VERTICAL)
+        val near = (distance * 0.025).coerceIn(0.0005, 0.02)
+        camera.setProjection(fov, aspect, near, distance + 100, Camera.Fov.VERTICAL)
         camera.lookAt(
             offsetX + distance * cos(pitch) * sin(yaw),
             offsetY + distance * sin(pitch),

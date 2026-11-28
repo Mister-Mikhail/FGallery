@@ -112,6 +112,25 @@ class ModelViewerTest {
         assertLargeModel(ModelFormat.STL, width = 800, height = 625, bounds = "800 × 625 × 0 ед. модели")
     }
 
+    @Test fun binaryStlAboveTheTriangleBudgetDrawsALabeledPreview() {
+        val file = File.createTempFile("dense-model-", ".stl", context.cacheDir)
+        try {
+            writeDenseModel(file, ModelFormat.STL, width = 1000, height = 1001)
+            val original = sha256(file)
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+            rule.setContent { ModelViewer(item(file, uri), {}) }
+            rule.waitUntil(50_000) {
+                rule.onAllNodesWithTag("model-ready").fetchSemanticsNodes().isNotEmpty() ||
+                    rule.onAllNodesWithTag("model-error").fetchSemanticsNodes().isNotEmpty()
+            }
+            rule.onNodeWithTag("model-ready").assertIsDisplayed()
+            rule.onNodeWithText("Облегчённое превью STL · часть граней скрыта").assertIsDisplayed()
+            assertArrayEquals(original, sha256(file))
+        } finally {
+            file.delete()
+        }
+    }
+
     @Test fun providerWithoutIndexedTimestampReusesAValidatedGlbAndRejectsAStaleCacheEntry() = runBlocking {
         val file = File.createTempFile("model-provider-", ".glb", context.cacheDir)
         try {

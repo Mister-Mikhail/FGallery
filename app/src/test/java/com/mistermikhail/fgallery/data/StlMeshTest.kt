@@ -55,9 +55,13 @@ class StlMeshTest {
         assertEquals(count, mesh.triangleCount)
         assertEquals(72L * count, total)
         assertArrayEquals(floatArrayOf(6f, 3f, 0f), mesh.max, 0f)
-        assertThrows(IllegalArgumentException::class.java) {
-            StlMesh.write(bytes.duplicate().asInputStream(), bytes.remaining().toLong(), output, count - 1) {}
-        }
+        total = 0L
+        val preview = StlMesh.write(bytes.duplicate().asInputStream(), bytes.remaining().toLong(),
+            output, count / 10) {}
+        assertEquals(count, preview.sourceTriangleCount)
+        assertEquals(count / 10, preview.triangleCount)
+        assertEquals(72L * count / 10, total)
+        assertArrayEquals(mesh.max, preview.max, 0f)
     }
 
     private fun parse(data: ByteBuffer): StlMesh =

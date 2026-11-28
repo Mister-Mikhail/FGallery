@@ -12,6 +12,7 @@ import kotlin.math.sqrt
 
 internal data class StlMesh(
     val triangleCount: Int,
+    val sourceTriangleCount: Int,
     val min: FloatArray,
     val max: FloatArray,
 ) {
@@ -20,6 +21,7 @@ internal data class StlMesh(
     companion object {
         private const val HEADER_BYTES = 84
         private const val TRIANGLE_BYTES = 50
+        private const val LARGE_PREVIEW_TRIANGLES = 750_000
 
         /** Writes interleaved glTF vertices without retaining the STL mesh in the heap. */
         fun write(source: InputStream, size: Long, output: OutputStream, maxTriangles: Int, checkActive: () -> Unit): StlMesh {
@@ -31,8 +33,13 @@ internal data class StlMesh(
             val binary = declared > 0 && HEADER_BYTES + TRIANGLE_BYTES * declared == size
             val writer = VertexWriter(output)
             val facet = FloatArray(12)
+            val sourceCount: Int
             if (binary) {
-                require(declared <= maxTriangles) { "В STL больше ${maxTriangles.formatTriangleCount()} треугольников" }
+                sourceCount = declared.toInt()
+                val previewCount = if (sourceCount > maxTriangles) minOf(maxTriangles, LARGE_PREVIEW_TRIANGLES)
+                    else sourceCount
+                var sample = 0
+                var candidate = false
                 val block = ByteArray(TRIANGLE_BYTES * 1024)
                 val words = ByteBuffer.wrap(block).order(ByteOrder.LITTLE_ENDIAN)
                 var remaining = declared.toInt()
@@ -45,14 +52,22 @@ internal data class StlMesh(
                     repeat(count) {
                         for (component in facet.indices) facet[component] = words.float
                         words.short // Attribute count.
-                        writer.add(facet)
+                        writer.validate(facet)
+                        // Take one visible facet per evenly spaced interval across the file.
+                        // Keep the first valid facet in each interval so degenerate records cannot hide it.
+                        if (!candidate) candidate = writer.add(facet)
+                        sample += previewCount
+                        if (sample >= sourceCount) {
+                            sample -= sourceCount
+                            candidate = false
+                        }
                     }
                     remaining -= count
                 }
                 require(input.read() == -1) { "Размер STL изменился во время чтения" }
             } else {
                 input.unread(header, 0, headerSize)
-                InputStreamReader(input, Charsets.US_ASCII).let { reader ->
+                sourceCount = InputStreamReader(input, Charsets.US_ASCII).let { reader ->
                     val tokens = StlTokens(reader)
                     tokens.expect("solid")
                     tokens.skipName()
@@ -73,13 +88,15 @@ internal data class StlMesh(
                         }
                         tokens.expect("endloop")
                         tokens.expect("endfacet")
+                        writer.validate(facet)
                         writer.add(facet)
                         facets++
                     }
+                    facets
                 }
             }
             checkActive()
-            return writer.finish()
+            return writer.finish(sourceCount)
         }
 
         private fun InputStream.readBlock(bytes: ByteArray, count: Int): Int {
@@ -149,8 +166,11 @@ internal data class StlMesh(
         private val min = FloatArray(3) { Float.POSITIVE_INFINITY }
         private val max = FloatArray(3) { Float.NEGATIVE_INFINITY }
 
-        fun add(facet: FloatArray) {
+        fun validate(facet: FloatArray) {
             require(facet.all { it.isFinite() && abs(it) <= 1e15f }) { "Некорректное число в STL" }
+        }
+
+        fun add(facet: FloatArray): Boolean {
             val ux = facet[6].toDouble() - facet[3]
             val uy = facet[7].toDouble() - facet[4]
             val uz = facet[8].toDouble() - facet[5]
@@ -161,7 +181,7 @@ internal data class StlMesh(
             val ny = uz * vx - ux * vz
             val nz = ux * vy - uy * vx
             val magnitude = sqrt(nx * nx + ny * ny + nz * nz)
-            if (magnitude == 0.0) return // Degenerate facets have no surface.
+            if (magnitude == 0.0) return false // Degenerate facets have no surface.
             val normalX = (nx / magnitude).toFloat()
             val normalY = (ny / magnitude).toFloat()
             val normalZ = (nz / magnitude).toFloat()
@@ -176,6 +196,7 @@ internal data class StlMesh(
                 if (!chunk.hasRemaining()) flush()
             }
             count++
+            return true
         }
 
         private fun flush() {
@@ -183,10 +204,10 @@ internal data class StlMesh(
             chunk.clear()
         }
 
-        fun finish(): StlMesh {
+        fun finish(sourceCount: Int): StlMesh {
             require(count > 0) { "В STL нет видимых граней" }
             flush()
-            return StlMesh(count, min, max)
+            return StlMesh(count, sourceCount, min, max)
         }
     }
 }
