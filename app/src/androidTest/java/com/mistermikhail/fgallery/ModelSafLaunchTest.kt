@@ -114,7 +114,10 @@ class ModelSafLaunchTest {
         writeTexturedModelFixture(file)
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file, displayName)
         val monitor = instrumentation.addMonitor(
-            IntentFilter(Intent.ACTION_OPEN_DOCUMENT),
+            IntentFilter(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addDataType("*/*")
+                addCategory(Intent.CATEGORY_OPENABLE)
+            },
             Instrumentation.ActivityResult(Activity.RESULT_OK, Intent().setData(uri)),
             true,
         )
