@@ -291,9 +291,15 @@ private class RenderObjects(private val engine: Engine) {
                 -x * scale, -y * scale, -z * scale, 1f,
             ),
         )
-        val lighting = IndirectLight.Builder().irradiance(1, floatArrayOf(0.65f, 0.65f, 0.65f))
-            .intensity(24_000f)
-        reflections = createStudioReflections()?.also { lighting.reflections(it) }
+        val studio = createStudioReflections()
+        reflections = studio
+        val diffuseIntensity = 24_000f
+        val environmentIntensity = if (studio != null) 60_000f else diffuseIntensity
+        // Raise specular reflections without raising diffuse lighting or the direct highlights.
+        val diffuse = 0.65f * (diffuseIntensity / environmentIntensity)
+        val lighting = IndirectLight.Builder().irradiance(1, floatArrayOf(diffuse, diffuse, diffuse))
+            .intensity(environmentIntensity)
+        studio?.let(lighting::reflections)
         fill = lighting.build(engine)
         scene.indirectLight = fill
         light(-0.6f, -0.9f, -0.5f, 75_000f)
@@ -333,7 +339,7 @@ private class RenderObjects(private val engine: Engine) {
                     val length = sqrt(x * x + y * y + z * z)
                     val upper = (y / length + 1.0) * 0.5
                     val panel = ((0.38 * x + 0.84 * y + 0.39 * z) / length).coerceIn(0.0, 1.0).pow(6)
-                    val luminance = (72 + 43 * upper + 118 * panel).roundToInt().toByte()
+                    val luminance = (97 + 52 * upper + 93 * panel).roundToInt().toByte()
                     texels.put(luminance).put(luminance).put(luminance).put(0xff.toByte())
                 }
             }

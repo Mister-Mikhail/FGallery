@@ -63,6 +63,12 @@ class ModelSafLaunchTest {
         assertTrue(candidates(opaque, "application/x-fbx").isEmpty())
         assertTrue(candidates(documents + "primary%3ADownload%2Fbike.fbx", "application/x-fbx").isEmpty())
         assertTrue(candidates(documents + "primary%3ADownload%2Farchive.zip", "application/zip").isEmpty())
+        val downloads = "file:///storage/emulated/0/Download/"
+        assertEquals(listOf(association), candidates(downloads + "Bike%201.FBX.glb", null))
+        assertEquals(listOf(association), candidates(downloads + "Bike%201.FBX.glb", "application/x-fbx"))
+        assertEquals(listOf(association), candidates(downloads + "part.STL", "application/unknown"))
+        assertTrue(candidates(downloads + "bike.fbx", "application/x-fbx").isEmpty())
+        assertTrue(candidates(downloads + "file.zip", null).isEmpty())
         assertTrue(candidates("https://example.com/scene.glb", "model/gltf-binary").isEmpty())
     }
 

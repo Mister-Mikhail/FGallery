@@ -105,7 +105,6 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:scheme="content" />
-                <data android:scheme="file" />
                 <data android:host="*" />
                 <data android:pathSuffix=".stl" />
                 <data android:pathSuffix=".STL" />
@@ -117,12 +116,31 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:scheme="content" />
-                <data android:scheme="file" />
                 <data android:host="*" />
                 <data android:pathSuffix=".stl" />
                 <data android:pathSuffix=".STL" />
                 <data android:pathSuffix=".glb" />
                 <data android:pathSuffix=".GLB" />
+            </intent-filter>
+            <!-- Local file URIs can have an empty authority, so match their scheme-specific part. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="file" />
+                <data android:sspSuffix=".glb" />
+                <data android:sspSuffix=".GLB" />
+                <data android:sspSuffix=".stl" />
+                <data android:sspSuffix=".STL" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="file" />
+                <data android:sspSuffix=".glb" />
+                <data android:sspSuffix=".GLB" />
+                <data android:sspSuffix=".stl" />
+                <data android:sspSuffix=".STL" />
             </intent-filter>
         </activity-alias>
     </application>

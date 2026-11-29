@@ -3,9 +3,15 @@ package com.mistermikhail.fgallery
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.Rect
 import android.net.Uri
 import android.os.Debug
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
+import android.view.PixelCopy
+import android.view.View
+import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
@@ -20,12 +26,15 @@ import com.mistermikhail.fgallery.data.MediaKind
 import com.mistermikhail.fgallery.data.ModelFormat
 import com.mistermikhail.fgallery.data.models.ModelLoadPhase
 import com.mistermikhail.fgallery.data.models.ModelPreviewCache
+import com.mistermikhail.fgallery.ui.ModelSurface
 import com.mistermikhail.fgallery.ui.ModelViewer
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
@@ -76,6 +85,66 @@ class ModelViewerTest {
             File(context.cacheDir, "model-previews").listFiles().orEmpty().filter { it.extension == "glb" }.map { it.name }.toSet())
         assertArrayEquals(original, file.readBytes())
         android.util.Log.i("FGallery3DQA", "fixture=${file.name},cache_bytes=${cache.sumOf(File::length)}")
+    }
+
+    @Test fun glbWithRequiredSpecularGlossinessRendersItsTexturedMaterial() {
+        val file = File(context.cacheDir, "specular-glossiness.glb")
+        writeTexturedModelFixture(
+            file,
+            material = """{"doubleSided":true,"extensions":{"KHR_materials_pbrSpecularGlossiness":{
+                "diffuseTexture":{"index":0},"specularGlossinessTexture":{"index":0},"glossinessFactor":0.8}}}""",
+            requiredExtension = "KHR_materials_pbrSpecularGlossiness",
+        )
+        val original = file.readBytes()
+        rule.setContent { ModelViewer(item(file, Uri.fromFile(file)), {}) }
+        assertRendered("4 × 3 × 0 м")
+        assertArrayEquals(original, file.readBytes())
+    }
+
+    @Test fun goldMetalReflectsEnoughLightToShowItsColor() {
+        val file = File(context.cacheDir, "reflective-gold.glb")
+        writeTexturedModelFixture(
+            file,
+            material = """{"doubleSided":true,"pbrMetallicRoughness":{
+                "baseColorFactor":[1,0.56,0.05,1],"metallicFactor":1,"roughnessFactor":0.55}}""",
+        )
+        rule.setContent { ModelViewer(item(file, Uri.fromFile(file)), {}) }
+        assertRendered("4 × 3 × 0 м")
+
+        val frame = Bitmap.createBitmap(12, 12, Bitmap.Config.ARGB_8888)
+        try {
+            val copied = CountDownLatch(1)
+            var status = PixelCopy.ERROR_UNKNOWN
+            rule.runOnIdle {
+                val surface = checkNotNull(findModelSurface(rule.activity.window.decorView))
+                val x = surface.width / 2
+                val y = surface.height / 2
+                PixelCopy.request(surface, Rect(x - 6, y - 6, x + 6, y + 6), frame, { result ->
+                    status = result
+                    copied.countDown()
+                }, Handler(Looper.getMainLooper()))
+            }
+            assertTrue("Model frame copy timed out", copied.await(5, TimeUnit.SECONDS))
+            assertEquals(PixelCopy.SUCCESS, status)
+            val color = frame.getPixel(6, 6)
+            val red = Color.red(color)
+            val green = Color.green(color)
+            val blue = Color.blue(color)
+            assertTrue("Expected visible gold, got RGB $red/$green/$blue",
+                red >= 135 && green >= 85 && red >= green + 8 && green >= blue + 20)
+        } finally {
+            frame.recycle()
+        }
+    }
+
+    private fun findModelSurface(view: View): ModelSurface? {
+        if (view is ModelSurface) return view
+        if (view is ViewGroup) {
+            for (index in 0 until view.childCount) {
+                findModelSurface(view.getChildAt(index))?.let { return it }
+            }
+        }
+        return null
     }
 
     @Test fun stlDrawsAndViewerCanLeaveReopenAndRejectAnotherModel() {
@@ -279,7 +348,12 @@ private fun writeDenseModel(file: File, format: ModelFormat, width: Int, height:
     }
 }
 
-internal fun writeTexturedModelFixture(file: File) {
+internal fun writeTexturedModelFixture(
+    file: File,
+    material: String = """{"doubleSided":true,"alphaMode":"BLEND","pbrMetallicRoughness":{
+        "baseColorTexture":{"index":0},"metallicFactor":0,"roughnessFactor":0.8}}""",
+    requiredExtension: String? = null,
+) {
     val image = ByteArrayOutputStream()
     val bitmap = Bitmap.createBitmap(2050, 8, Bitmap.Config.ARGB_8888)
     bitmap.eraseColor(Color.argb(190, 255, 90, 35))
@@ -291,12 +365,14 @@ internal fun writeTexturedModelFixture(file: File) {
         0f, 0f, 1f, 0f, 0f, 1f, 0f, 0f, 1f,
         0f, 0f, 1f, 0f, 0.5f, 1f).forEach { geometry.putFloat(it) }
     val binary = 96 + image.size()
+    val extensions = requiredExtension?.let {
+        """"extensionsUsed":["$it"],"extensionsRequired":["$it"],"""
+    }.orEmpty()
     val json = """
-        {"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],
+        {"asset":{"version":"2.0"},${extensions}"scene":0,"scenes":[{"nodes":[0]}],
         "nodes":[{"translation":[20,5,0],"children":[1]},{"scale":[-2,3,1],"mesh":0}],
         "meshes":[{"primitives":[{"attributes":{"POSITION":0,"NORMAL":1,"TEXCOORD_0":2},"material":0}]}],
-        "materials":[{"doubleSided":true,"alphaMode":"BLEND","pbrMetallicRoughness":{
-        "baseColorTexture":{"index":0},"metallicFactor":0,"roughnessFactor":0.8}}],
+        "materials":[$material],
         "textures":[{"source":0}],"images":[{"bufferView":3,"mimeType":"image/png"}],
         "buffers":[{"byteLength":$binary}],
         "bufferViews":[{"buffer":0,"byteLength":36,"target":34962},
