@@ -63,7 +63,11 @@ class ExternalMediaKindTest {
     @Test fun onlyGlbAndStlAreInternalModelFormats() {
         assertEquals(MediaKind.MODEL, ExternalMediaKind.classify("mesh.GLB", "application/octet-stream"))
         assertEquals(MediaKind.MODEL, ExternalMediaKind.classify("mesh.STL", "image/jpeg"))
-        assertEquals(MediaKind.MODEL, ExternalMediaKind.classify("document", "model/gltf-binary"))
+        for (mime in listOf("model/gltf-binary", "model/glb", "application/glb")) {
+            assertEquals(MediaKind.MODEL, ExternalMediaKind.classify("document", mime))
+        }
+        assertEquals(MediaKind.MODEL, ExternalMediaKind.classify("Велик 1.FBX.glb", "application/x-fbx"))
+        assertNull(ExternalMediaKind.classify("Велик 1.fbx", "application/x-fbx"))
         for (extension in listOf("gltf", "dwg", "blend", "step")) {
             assertNull(ExternalMediaKind.classify("mesh.$extension", "application/octet-stream"))
         }

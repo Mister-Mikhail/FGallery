@@ -1,15 +1,20 @@
 package com.mistermikhail.fgallery
 
+import android.app.Activity
+import android.app.Instrumentation
 import android.content.ClipData
 import android.content.ComponentName
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.core.content.FileProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
@@ -38,7 +43,10 @@ class ModelSafLaunchTest {
         ).filter { it.activityInfo.packageName == context.packageName }.map { it.activityInfo.name }
         val main = MainActivity::class.java.name
         val association = "${context.packageName}.ModelFileAssociation"
-        val mimeTypes = listOf("model/stl", "application/vnd.ms-pki.stl", "model/gltf-binary", "application/x-glb")
+        val mimeTypes = listOf(
+            "model/stl", "application/vnd.ms-pki.stl",
+            "model/gltf-binary", "application/x-glb", "application/glb", "model/glb",
+        )
         val opaque = "content://com.sec.android.app.myfiles.FileProvider/document/42"
         for (type in mimeTypes) {
             assertEquals(listOf(main), candidates(null, type))
@@ -49,6 +57,10 @@ class ModelSafLaunchTest {
         val documents = "content://com.android.externalstorage.documents/document/"
         assertEquals(listOf(association), candidates(documents + "primary%3ADownload%2Fpart.v2.stl", "text/plain"))
         assertEquals(listOf(association), candidates(documents + "primary%3ADownload%2Fscene.glb", null))
+        assertEquals(listOf(association), candidates(documents + "primary%3ADownload%2Fbike.FBX.glb", "application/x-fbx"))
+        assertTrue(candidates(null, "application/x-fbx").isEmpty())
+        assertTrue(candidates(opaque, "application/x-fbx").isEmpty())
+        assertTrue(candidates(documents + "primary%3ADownload%2Fbike.fbx", "application/x-fbx").isEmpty())
         assertTrue(candidates(documents + "primary%3ADownload%2Farchive.zip", "application/zip").isEmpty())
         assertTrue(candidates("https://example.com/scene.glb", "model/gltf-binary").isEmpty())
     }
@@ -90,6 +102,35 @@ class ModelSafLaunchTest {
             onboarding.edit().putBoolean("access_wizard_completed", onboardingCompleted).commit()
             glb.delete()
             stl.delete()
+        }
+    }
+
+    @Test fun galleryPickerOpensGlbWithOpaqueUriAndGenericProviderType() {
+        val file = File.createTempFile("picked-model-", ".bin", context.cacheDir)
+        val onboarding = context.getSharedPreferences("fgallery_onboarding", 0)
+        val onboardingCompleted = onboarding.getBoolean("access_wizard_completed", false)
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val displayName = "Велосипед.FBX.glb"
+        writeTexturedModelFixture(file)
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file, displayName)
+        val monitor = instrumentation.addMonitor(
+            IntentFilter(Intent.ACTION_OPEN_DOCUMENT),
+            Instrumentation.ActivityResult(Activity.RESULT_OK, Intent().setData(uri)),
+            true,
+        )
+        try {
+            onboarding.edit().putBoolean("access_wizard_completed", true).commit()
+            ActivityScenario.launch(MainActivity::class.java).use {
+                rule.onNodeWithContentDescription("Меню").performClick()
+                rule.onNodeWithText("Открыть 3D-модель").performClick()
+                rule.waitUntil(22_000) { rule.onAllNodesWithTag("model-ready").fetchSemanticsNodes().isNotEmpty() }
+                rule.onNodeWithText(displayName).assertIsDisplayed()
+                assertEquals(1, monitor.hits)
+            }
+        } finally {
+            instrumentation.removeMonitor(monitor)
+            onboarding.edit().putBoolean("access_wizard_completed", onboardingCompleted).commit()
+            file.delete()
         }
     }
 

@@ -117,6 +117,7 @@ fun GalleryScreen(
     onImportDocuments: () -> Unit,
     onAddStorage: () -> Unit,
     onManageFileAccess: () -> Unit,
+    onPickModel: () -> Unit,
     limitedMediaAccess: Boolean,
     onOpenAlbum: (String) -> Unit,
     onBackToAlbums: () -> Unit,
@@ -438,6 +439,10 @@ fun GalleryScreen(
                                     DropdownMenuItem(
                                         text = { Text("Точные дубликаты") },
                                         onClick = { apply(onOpenExactDuplicates) },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Открыть 3D-модель") },
+                                        onClick = { apply(onPickModel) },
                                     )
                                     DropdownMenuItem(
                                         text = { Text("Обновить") },

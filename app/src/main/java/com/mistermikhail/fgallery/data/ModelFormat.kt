@@ -7,7 +7,8 @@ internal enum class ModelFormat(val extension: String, val mimeType: String) {
     STL("stl", "model/stl");
 
     companion object {
-        private val glbMimeTypes = setOf(GLB.mimeType, "application/x-glb", "application/gltf-binary")
+        private val glbMimeTypes = setOf(GLB.mimeType, "application/x-glb", "application/gltf-binary",
+            "application/glb", "model/glb")
         private val stlMimeTypes = setOf(STL.mimeType, "application/sla", "application/stl", "application/x-stl",
             "model/x.stl-ascii", "model/x.stl-binary", "application/vnd.ms-pki.stl")
         val mimeTypes = (glbMimeTypes + stlMimeTypes).toTypedArray()

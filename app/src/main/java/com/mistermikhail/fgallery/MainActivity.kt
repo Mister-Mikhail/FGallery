@@ -307,6 +307,12 @@ class MainActivity : ComponentActivity() {
             moveDestinationAlbum = null
             viewModel.refresh()
         }
+        val modelPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) {
+                selectedIds = emptySet()
+                externalView.value = ExternalView(uri, mimeType = null, modelsOnly = true)
+            }
+        }
         val documentsLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
             val granted = uris.filter { uri ->
                 runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION); true }.getOrDefault(false)
@@ -1355,6 +1361,7 @@ class MainActivity : ComponentActivity() {
                     onAddStorage = { storagePickerLauncher.launch(null) },
                     onImportDocuments = { documentsLauncher.launch(arrayOf("application/pdf", "image/svg+xml", "image/tiff", "image/x-tiff", *ModelFormat.mimeTypes, "application/octet-stream")) },
                     onManageFileAccess = { openFileAccessSettings() },
+                    onPickModel = { modelPicker.launch(arrayOf("*/*")) },
                     onOpenAlbum = { album ->
                         selectedIds = emptySet()
                         viewModel.openAlbum(album)
