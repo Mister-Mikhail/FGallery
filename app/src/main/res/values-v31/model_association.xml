@@ -1,3 +1,4 @@
 <resources>
     <bool name="model_suffix_association">true</bool>
+    <bool name="legacy_model_mime_association">false</bool>
 </resources>

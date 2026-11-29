@@ -139,7 +139,9 @@ class MainActivity : ComponentActivity() {
             }.getOrNull()
             ?: return
         if (uri.scheme != "content" && uri.scheme != "file") return
-        val modelsOnly = (source.component ?: componentName).className == "$packageName.ModelFileAssociation"
+        val target = (source.component ?: componentName).className
+        val modelsOnly = target == "$packageName.ModelFileAssociation" ||
+            target == "$packageName.LegacyModelFileAssociation"
         externalView.value = ExternalView(uri, source.type, modelsOnly)
     }
 

@@ -41,7 +41,6 @@ class ModelSafLaunchTest {
             Intent(Intent.ACTION_VIEW).setDataAndType(path?.let(Uri::parse), type),
             PackageManager.MATCH_DEFAULT_ONLY,
         ).filter { it.activityInfo.packageName == context.packageName }.map { it.activityInfo.name }
-        val main = MainActivity::class.java.name
         val association = "${context.packageName}.ModelFileAssociation"
         val mimeTypes = listOf(
             "model/stl", "application/vnd.ms-pki.stl",
@@ -49,14 +48,16 @@ class ModelSafLaunchTest {
         )
         val opaque = "content://com.sec.android.app.myfiles.FileProvider/document/42"
         for (type in mimeTypes) {
-            assertEquals(listOf(main), candidates(null, type))
-            assertEquals(listOf(main), candidates(opaque, type))
+            assertEquals(listOf(association), candidates(null, type))
+            assertEquals(listOf(association), candidates(opaque, type))
         }
         assertEquals(listOf(association), candidates(null, "application/octet-stream"))
         assertEquals(listOf(association), candidates(opaque, "application/octet-stream"))
         val documents = "content://com.android.externalstorage.documents/document/"
         assertEquals(listOf(association), candidates(documents + "primary%3ADownload%2Fpart.v2.stl", "text/plain"))
         assertEquals(listOf(association), candidates(documents + "primary%3ADownload%2Fscene.glb", null))
+        assertEquals(listOf(association),
+            candidates(documents + "primary%3ADownload%2Fscene.glb", "model/gltf-binary"))
         assertEquals(listOf(association), candidates(documents + "primary%3ADownload%2Fbike.FBX.glb", "application/x-fbx"))
         assertTrue(candidates(null, "application/x-fbx").isEmpty())
         assertTrue(candidates(opaque, "application/x-fbx").isEmpty())

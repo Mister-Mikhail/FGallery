@@ -49,7 +49,11 @@
                 <data android:mimeType="application/x-avi" />
                 <data android:mimeType="application/vnd.ms-asf" />
             </intent-filter>
-            <!-- A MIME-only filter also matches lookups made before a file URI is attached. -->
+        </activity>
+        <!-- Keep exact model MIME types available before path suffix filters were supported. -->
+        <activity-alias android:name=".LegacyModelFileAssociation" android:targetActivity=".MainActivity"
+            android:enabled="@bool/legacy_model_mime_association" android:exported="true"
+            android:label="@string/model_file_association">
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -66,12 +70,29 @@
                 <data android:mimeType="application/x-stl" />
                 <data android:mimeType="application/vnd.ms-pki.stl" />
             </intent-filter>
-        </activity>
+        </activity-alias>
         <!-- Android 12 added literal path suffix matching. Enable this alias only where the
              system can limit generic VIEW requests to model filenames. -->
         <activity-alias android:name=".ModelFileAssociation" android:targetActivity=".MainActivity"
             android:enabled="@bool/model_suffix_association" android:exported="true"
             android:label="@string/model_file_association">
+            <!-- Resolve both exact MIME and suffix matches to this one component. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="model/gltf-binary" />
+                <data android:mimeType="application/x-glb" />
+                <data android:mimeType="application/glb" />
+                <data android:mimeType="model/glb" />
+                <data android:mimeType="application/gltf-binary" />
+                <data android:mimeType="model/stl" />
+                <data android:mimeType="model/x.stl-ascii" />
+                <data android:mimeType="model/x.stl-binary" />
+                <data android:mimeType="application/sla" />
+                <data android:mimeType="application/stl" />
+                <data android:mimeType="application/x-stl" />
+                <data android:mimeType="application/vnd.ms-pki.stl" />
+            </intent-filter>
             <!-- An opaque content URI can only be classified after opening the document. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
