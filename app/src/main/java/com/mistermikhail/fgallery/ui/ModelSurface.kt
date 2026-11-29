@@ -3,6 +3,7 @@ package com.mistermikhail.fgallery.ui
 import android.content.Context
 import android.os.Handler
 import android.os.HandlerThread
+import android.util.Log
 import android.view.Choreographer
 import android.view.Surface
 import android.view.SurfaceHolder
@@ -224,14 +225,14 @@ private class RenderSession(
         try {
             action()
         } catch (failure: Exception) {
-            android.util.Log.w("FGallery3D", "Model rendering failed", failure)
+            Log.w("FGallery3D", "Model rendering failed", failure)
             try {
                 close()
             } finally {
                 onError()
             }
         } catch (failure: LinkageError) {
-            android.util.Log.w("FGallery3D", "Renderer unavailable for this ABI", failure)
+            Log.w("FGallery3D", "Renderer unavailable for this ABI", failure)
             try {
                 close()
             } finally {
@@ -290,17 +291,31 @@ private class RenderObjects(private val engine: Engine) {
                 -x * scale, -y * scale, -z * scale, 1f,
             ),
         )
-        val studio = Texture.Builder().width(32).height(32).levels(6)
-            .sampler(Texture.Sampler.SAMPLER_CUBEMAP).format(Texture.InternalFormat.RGBA8).build(engine)
-        reflections = studio
-        uploadStudioReflections(studio)
-        fill = IndirectLight.Builder().reflections(studio).irradiance(1, floatArrayOf(0.65f, 0.65f, 0.65f))
-            .intensity(24_000f).build(engine)
+        val lighting = IndirectLight.Builder().irradiance(1, floatArrayOf(0.65f, 0.65f, 0.65f))
+            .intensity(24_000f)
+        reflections = createStudioReflections()?.also { lighting.reflections(it) }
+        fill = lighting.build(engine)
         scene.indirectLight = fill
         light(-0.6f, -0.9f, -0.5f, 75_000f)
         light(0.7f, 0.2f, 0.9f, 35_000f)
         check(resources.asyncBeginLoad(loaded)) { "Could not load the asset resources" }
         loading = true
+    }
+
+    private fun createStudioReflections(): Texture? {
+        var studio: Texture? = null
+        return try {
+            val texture = Texture.Builder().width(32).height(32).levels(6)
+                .sampler(Texture.Sampler.SAMPLER_CUBEMAP).format(Texture.InternalFormat.RGBA8)
+                .usage(Texture.Usage.DEFAULT or Texture.Usage.GEN_MIPMAPPABLE).build(engine)
+            studio = texture
+            uploadStudioReflections(texture)
+            texture
+        } catch (failure: IllegalArgumentException) {
+            studio?.let(engine::destroyTexture)
+            Log.w("FGallery3D", "Could not set up studio reflections", failure)
+            null
+        }
     }
 
     /** Neutral studio reflections for metallic surfaces. */
