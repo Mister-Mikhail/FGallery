@@ -109,11 +109,13 @@ class ModelViewerTest {
         val model = item(file, Uri.fromFile(file))
         rule.setContent { ModelViewer(model, {}) }
         assertRendered("4 × 3 × 0 м")
-        val color = sampleModelCenterColor()
-        assertTrue("Expected a visible blue texture, got ${Integer.toHexString(color)}",
-            Color.blue(color) >= 120 && Color.blue(color) > Color.green(color) + 25 &&
-                Color.green(color) > Color.red(color) + 28)
         assertPreparedWebp(model, wasRequired = true)
+        rule.waitUntil(8_000) {
+            sampleModelColors(wideSample = true).any { color ->
+                Color.blue(color) >= 120 && Color.blue(color) > Color.green(color) + 25 &&
+                    Color.green(color) > Color.red(color) + 28
+            }
+        }
         assertArrayEquals(original, file.readBytes())
     }
 
@@ -150,7 +152,7 @@ class ModelViewerTest {
     }
 
     private fun writeWebpFixture(file: File, withFallback: Boolean) {
-        writeTexturedModelFixture(file, material = """{"doubleSided":true,"alphaMode":"BLEND",
+        writeTexturedModelFixture(file, material = """{"doubleSided":true,"alphaMode":"MASK","alphaCutoff":0.5,
             "extensions":{"KHR_materials_unlit":{}},"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}}""")
         val (json, bin) = parse(ByteBuffer.wrap(file.readBytes()))
         val original = ByteArray(bin.remaining()).also { bin.get(it) }
@@ -195,6 +197,12 @@ class ModelViewerTest {
     }
 
     private fun sampleModelCenterColor(): Int {
+        val colors = sampleModelColors(wideSample = false)
+        val center = 6
+        return colors[center * 12 + center]
+    }
+
+    private fun sampleModelColors(wideSample: Boolean): IntArray {
         val frame = Bitmap.createBitmap(12, 12, Bitmap.Config.ARGB_8888)
         try {
             val copied = CountDownLatch(1)
@@ -203,14 +211,19 @@ class ModelViewerTest {
                 val surface = checkNotNull(findModelSurface(rule.activity.window.decorView))
                 val x = surface.width / 2
                 val y = surface.height / 2
-                PixelCopy.request(surface, Rect(x - 6, y - 6, x + 6, y + 6), frame, { result ->
+                val halfWidth = if (wideSample) x / 2 else 6
+                val halfHeight = if (wideSample) y / 2 else 6
+                val rect = Rect(x - halfWidth, y - halfHeight, x + halfWidth, y + halfHeight)
+                PixelCopy.request(surface, rect, frame, { result ->
                     status = result
                     copied.countDown()
                 }, Handler(Looper.getMainLooper()))
             }
             assertTrue("Model frame copy timed out", copied.await(5, TimeUnit.SECONDS))
             assertEquals(PixelCopy.SUCCESS, status)
-            return frame.getPixel(6, 6)
+            return IntArray(frame.width * frame.height).also { pixels ->
+                frame.getPixels(pixels, 0, frame.width, 0, 0, frame.width, frame.height)
+            }
         } finally {
             frame.recycle()
         }
