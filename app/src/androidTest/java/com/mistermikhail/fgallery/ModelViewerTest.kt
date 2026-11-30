@@ -110,12 +110,11 @@ class ModelViewerTest {
         rule.setContent { ModelViewer(model, {}) }
         assertRendered("4 × 3 × 0 м")
         assertPreparedWebp(model, wasRequired = true)
-        rule.waitUntil(8_000) {
-            sampleModelColors(wideSample = true).any { color ->
-                Color.blue(color) >= 120 && Color.blue(color) > Color.green(color) + 25 &&
-                    Color.green(color) > Color.red(color) + 28
-            }
-        }
+        val colors = sampleModelColors(wideSample = true)
+        val mostBlue = colors.maxBy { Color.blue(it) - Color.red(it) }
+        assertTrue("Expected a visible blue texture, got ${Integer.toHexString(mostBlue)}",
+            colors.any { color -> Color.blue(color) >= 120 && Color.blue(color) > Color.green(color) + 25 &&
+                Color.green(color) > Color.red(color) + 28 })
         assertArrayEquals(original, file.readBytes())
     }
 
@@ -131,7 +130,7 @@ class ModelViewerTest {
         val texture = json.getJSONArray("textures").getJSONObject(0)
         assertEquals(1, texture.getInt("source"))
         assertTrue(!texture.has("extensions"))
-        assertEquals("KHR_materials_unlit", json.getJSONArray("extensionsUsed").getString(0))
+        assertEquals("KHR_texture_transform", json.getJSONArray("extensionsUsed").getString(0))
         if (wasRequired) assertTrue(!json.has("extensionsRequired"))
         val image = json.getJSONArray("images").getJSONObject(1)
         assertEquals("image/png", image.getString("mimeType"))
@@ -152,8 +151,9 @@ class ModelViewerTest {
     }
 
     private fun writeWebpFixture(file: File, withFallback: Boolean) {
-        writeTexturedModelFixture(file, material = """{"doubleSided":true,"alphaMode":"MASK","alphaCutoff":0.5,
-            "extensions":{"KHR_materials_unlit":{}},"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}}""")
+        writeTexturedModelFixture(file, material = """{"doubleSided":true,"pbrMetallicRoughness":{
+            "baseColorTexture":{"index":0,"extensions":{"KHR_texture_transform":{"offset":[0,0]}}},
+            "metallicFactor":0,"roughnessFactor":0.8}}""")
         val (json, bin) = parse(ByteBuffer.wrap(file.readBytes()))
         val original = ByteArray(bin.remaining()).also { bin.get(it) }
         val webp = ByteArrayOutputStream()
@@ -168,7 +168,7 @@ class ModelViewerTest {
         val texture = json.getJSONArray("textures").getJSONObject(0)
         if (!withFallback) texture.remove("source")
         texture.put("extensions", JSONObject().put(extension, JSONObject().put("source", 1)))
-        json.put("extensionsUsed", JSONArray().put("KHR_materials_unlit").put(extension))
+        json.put("extensionsUsed", JSONArray().put("KHR_texture_transform").put(extension))
         if (!withFallback) json.put("extensionsRequired", JSONArray().put(extension))
         val views = json.getJSONArray("bufferViews")
         json.getJSONArray("images").put(JSONObject().put("mimeType", "image/webp").put("bufferView", views.length()))
