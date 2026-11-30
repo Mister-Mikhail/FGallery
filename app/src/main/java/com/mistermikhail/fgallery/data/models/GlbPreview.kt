@@ -19,16 +19,18 @@ internal object GlbPreview {
     private const val STL_JSON_BYTES = 2048
     private const val MAX_JSON_BYTES = 8_000_000
     private const val MAX_BLOCKS = 16_384
+    private const val WEBP_EXTENSION = "EXT_texture_webp"
+    private const val WEBP_MIME = "image/webp"
     private val unsupportedExtensions = setOf(
         "KHR_draco_mesh_compression", "EXT_meshopt_compression", "KHR_meshopt_compression",
-        "KHR_texture_basisu", "EXT_texture_webp", "EXT_texture_avif", "MSFT_texture_dds",
+        "KHR_texture_basisu", "EXT_texture_avif", "MSFT_texture_dds",
     )
     private val supportedRequiredExtensions = setOf(
         "KHR_materials_unlit", "KHR_texture_transform", "KHR_mesh_quantization",
         "KHR_materials_pbrSpecularGlossiness",
         "KHR_materials_clearcoat", "KHR_materials_emissive_strength", "KHR_materials_ior",
         "KHR_materials_sheen", "KHR_materials_specular", "KHR_materials_transmission",
-        "KHR_materials_volume", "KHR_lights_punctual",
+        "KHR_materials_volume", "KHR_lights_punctual", WEBP_EXTENSION,
     )
 
     /** Returns true when preparation produced a new file, or false to reuse the validated staged GLB. */
@@ -56,6 +58,7 @@ internal object GlbPreview {
         val removedExtras = stripExtras(json)
         val images = json.optJSONArray("images") ?: JSONArray()
         require(images.length() <= 128) { "Слишком много текстур GLB" }
+        val changedTextures = normalizeWebpSources(json, images, checkActive)
         val textures = mutableMapOf<Int, Texture>()
         for (index in 0 until images.length()) {
             checkActive()
@@ -64,7 +67,7 @@ internal object GlbPreview {
             val view = image.getInt("bufferView")
             require(view in 0 until views.length() && view !in geometryViews) { "Некорректная текстура GLB" }
             val mime = image.getString("mimeType")
-            require(mime == "image/png" || mime == "image/jpeg") { "Формат текстуры не поддерживается" }
+            require(mime == "image/png" || mime == "image/jpeg" || mime == WEBP_MIME) { "Формат текстуры не поддерживается" }
             val texture = textures.getOrPut(view) {
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeStream(binary.block(views.getJSONObject(view)).asInputStream(), null, bounds)
@@ -77,8 +80,8 @@ internal object GlbPreview {
         }
         val imageTextures = (0 until images.length()).map { textures.getValue(images.getJSONObject(it).getInt("bufferView")) }
         val textureEdge = textureEdge(imageTextures, limits)
-        if (!changedScene && !removedExtras && source.remaining() <= limits.preparedBytes &&
-            imageTextures.all { it.sample(textureEdge) == 1 }) {
+        if (!changedScene && !removedExtras && !changedTextures && source.remaining() <= limits.preparedBytes &&
+            imageTextures.none { it.needsPng(textureEdge) }) {
             return false
         }
         // Reserve room for updated byte offsets and MIME strings before writing the single BIN chunk.
@@ -89,12 +92,12 @@ internal object GlbPreview {
                 val view = views.getJSONObject(index)
                 val bytes = binary.block(view)
                 val newOffset = packed.size
-                val sample = textures[index]?.sample(textureEdge) ?: 1
-                if (sample == 1) {
+                val texture = textures[index]
+                if (texture == null || !texture.needsPng(textureEdge)) {
                     packed.copyFrom(bytes)
                 } else {
                     val options = BitmapFactory.Options().apply {
-                        inSampleSize = sample
+                        inSampleSize = texture.sample(textureEdge)
                         inPremultiplied = false
                         inPreferredConfig = Bitmap.Config.ARGB_8888
                     }
@@ -117,7 +120,7 @@ internal object GlbPreview {
             }
             for (index in 0 until images.length()) {
                 val image = images.getJSONObject(index)
-                if (textures.getValue(image.getInt("bufferView")).sample(textureEdge) > 1) {
+                if (textures.getValue(image.getInt("bufferView")).needsPng(textureEdge)) {
                     image.put("mimeType", "image/png")
                 }
             }
@@ -127,7 +130,40 @@ internal object GlbPreview {
         return true
     }
 
+    /** Filament's core texture slot receives the converted WebP image, including when a fallback exists. */
+    private fun normalizeWebpSources(json: JSONObject, images: JSONArray, checkActive: () -> Unit): Boolean {
+        var changed = false
+        val textures = json.optJSONArray("textures") ?: JSONArray()
+        require(textures.length() <= MAX_BLOCKS) { "Слишком много текстур GLB" }
+        for (index in 0 until textures.length()) {
+            checkActive()
+            val texture = textures.getJSONObject(index)
+            val extensions = texture.optJSONObject("extensions") ?: continue
+            if (!extensions.has(WEBP_EXTENSION)) continue
+            val source = extensions.getJSONObject(WEBP_EXTENSION).optInt("source", -1)
+            require(source in 0 until images.length() && images.getJSONObject(source).optString("mimeType") == WEBP_MIME) {
+                "Некорректная ссылка на WebP-текстуру GLB"
+            }
+            texture.put("source", source)
+            extensions.remove(WEBP_EXTENSION)
+            if (extensions.length() == 0) texture.remove("extensions")
+            changed = true
+        }
+        for (key in listOf("extensionsUsed", "extensionsRequired")) {
+            val extensions = json.optJSONArray(key) ?: continue
+            for (index in extensions.length() - 1 downTo 0) {
+                if (extensions.optString(index) != WEBP_EXTENSION) continue
+                extensions.remove(index)
+                changed = true
+            }
+            if (extensions.length() == 0) json.remove(key)
+        }
+        return changed
+    }
+
     private data class Texture(val mime: String, val width: Int, val height: Int) {
+        fun needsPng(edge: Int): Boolean = mime == WEBP_MIME || sample(edge) > 1
+
         fun sample(edge: Int): Int {
             var sample = 1
             while ((maxOf(width, height) + sample - 1) / sample > edge) sample *= 2

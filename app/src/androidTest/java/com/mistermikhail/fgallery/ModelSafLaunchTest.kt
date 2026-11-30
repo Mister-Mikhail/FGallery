@@ -66,6 +66,9 @@ class ModelSafLaunchTest {
         val downloads = "file:///storage/emulated/0/Download/"
         assertEquals(listOf(association), candidates(downloads + "Bike%201.FBX.glb", null))
         assertEquals(listOf(association), candidates(downloads + "Bike%201.FBX.glb", "application/x-fbx"))
+        assertEquals(listOf(association), candidates(downloads + "bike.GlB", null))
+        assertEquals(listOf(association), candidates(documents + "primary%3ADownload%2Fscene.gLb", "application/unknown"))
+        assertEquals(listOf(association), candidates(opaque, "application/x-gltf-binary"))
         assertEquals(listOf(association), candidates(downloads + "part.STL", "application/unknown"))
         assertTrue(candidates(downloads + "bike.fbx", "application/x-fbx").isEmpty())
         assertTrue(candidates(downloads + "file.zip", null).isEmpty())
@@ -109,6 +112,35 @@ class ModelSafLaunchTest {
             onboarding.edit().putBoolean("access_wizard_completed", onboardingCompleted).commit()
             glb.delete()
             stl.delete()
+        }
+    }
+
+    @Test fun sharedModelWithARecognizedMimeOpensWithoutAViewIntent() {
+        val file = File.createTempFile("shared-model-", ".bin", context.cacheDir)
+        val name = "Поделились моделью.GlB"
+        writeTexturedModelFixture(file)
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file, name)
+        val onboarding = context.getSharedPreferences("fgallery_onboarding", 0)
+        val wasCompleted = onboarding.getBoolean("access_wizard_completed", false)
+        try {
+            onboarding.edit().putBoolean("access_wizard_completed", true).commit()
+            val send = Intent(Intent.ACTION_SEND).setPackage(context.packageName).apply {
+                type = "model/x-glb"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                clipData = ClipData.newRawUri(name, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val candidates = context.packageManager.queryIntentActivities(send, PackageManager.MATCH_DEFAULT_ONLY)
+            assertEquals(listOf("${context.packageName}.ModelFileAssociation"), candidates.map { it.activityInfo.name })
+            val arbitraryBinary = Intent(send).setType("application/octet-stream")
+            assertTrue(context.packageManager.queryIntentActivities(arbitraryBinary, PackageManager.MATCH_DEFAULT_ONLY).isEmpty())
+            ActivityScenario.launch<MainActivity>(send).use {
+                rule.waitUntil(22_000) { rule.onAllNodesWithTag("model-ready").fetchSemanticsNodes().isNotEmpty() }
+                rule.onNodeWithText(name).assertIsDisplayed()
+            }
+        } finally {
+            onboarding.edit().putBoolean("access_wizard_completed", wasCompleted).commit()
+            file.delete()
         }
     }
 

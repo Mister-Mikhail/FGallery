@@ -131,7 +131,11 @@ class MainActivity : ComponentActivity() {
     private val externalView = mutableStateOf<ExternalView?>(null)
 
     private fun receiveExternalView(source: Intent?) {
-        if (source?.action != Intent.ACTION_VIEW) return
+        if (source == null) return
+        val target = (source.component ?: componentName).className
+        val modelsOnly = target == "$packageName.ModelFileAssociation" ||
+            target == "$packageName.LegacyModelFileAssociation"
+        if (source.action != Intent.ACTION_VIEW && (source.action != Intent.ACTION_SEND || !modelsOnly)) return
         val uri = source.data
             ?: source.clipData?.takeIf { it.itemCount == 1 }?.getItemAt(0)?.uri
             ?: runCatching {
@@ -139,9 +143,6 @@ class MainActivity : ComponentActivity() {
             }.getOrNull()
             ?: return
         if (uri.scheme != "content" && uri.scheme != "file") return
-        val target = (source.component ?: componentName).className
-        val modelsOnly = target == "$packageName.ModelFileAssociation" ||
-            target == "$packageName.LegacyModelFileAssociation"
         externalView.value = ExternalView(uri, source.type, modelsOnly)
     }
 

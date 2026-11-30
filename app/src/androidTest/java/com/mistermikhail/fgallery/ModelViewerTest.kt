@@ -36,6 +36,7 @@ import java.security.MessageDigest
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -101,6 +102,80 @@ class ModelViewerTest {
         assertArrayEquals(original, file.readBytes())
     }
 
+    @Test fun glbWithRequiredWebpShowsColorAndPreservesAlpha() {
+        val file = File(context.cacheDir, "required-webp.glb")
+        writeWebpFixture(file, withFallback = false)
+        val original = file.readBytes()
+        val model = item(file, Uri.fromFile(file))
+        rule.setContent { ModelViewer(model, {}) }
+        assertRendered("4 × 3 × 0 м")
+        val color = sampleModelCenterColor()
+        assertTrue("Expected a visible blue texture, got ${Integer.toHexString(color)}",
+            Color.blue(color) >= 120 && Color.blue(color) > Color.green(color) + 25 &&
+                Color.green(color) > Color.red(color) + 28)
+        assertPreparedWebp(model, wasRequired = true)
+        assertArrayEquals(original, file.readBytes())
+    }
+
+    @Test fun glbPrefersWebpOverAnOptionalFallback() {
+        val file = File(context.cacheDir, "optional-webp.glb")
+        writeWebpFixture(file, withFallback = true)
+        assertPreparedWebp(item(file, Uri.fromFile(file)), wasRequired = false)
+    }
+
+    private fun assertPreparedWebp(model: MediaItem, wasRequired: Boolean) {
+        val prepared = runBlocking { ModelPreviewCache.load(context, model, ModelFormat.GLB) }
+        val (json, bin) = parse(prepared)
+        val texture = json.getJSONArray("textures").getJSONObject(0)
+        assertEquals(1, texture.getInt("source"))
+        assertTrue(!texture.has("extensions"))
+        assertEquals("KHR_materials_unlit", json.getJSONArray("extensionsUsed").getString(0))
+        if (wasRequired) assertTrue(!json.has("extensionsRequired"))
+        val image = json.getJSONArray("images").getJSONObject(1)
+        assertEquals("image/png", image.getString("mimeType"))
+        val view = json.getJSONArray("bufferViews").getJSONObject(image.getInt("bufferView"))
+        val png = ByteArray(view.getInt("byteLength"))
+        bin.position(view.getInt("byteOffset"))
+        bin.get(png)
+        val bitmap = requireNotNull(BitmapFactory.decodeByteArray(png, 0, png.size))
+        try {
+            val color = bitmap.getPixel(16, 16)
+            assertTrue(Color.alpha(color) in 190..197)
+            assertTrue(Color.red(color) in 37..43)
+            assertTrue(Color.green(color) in 152..158)
+            assertTrue(Color.blue(color) in 236..242)
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    private fun writeWebpFixture(file: File, withFallback: Boolean) {
+        writeTexturedModelFixture(file, material = """{"doubleSided":true,"alphaMode":"BLEND",
+            "extensions":{"KHR_materials_unlit":{}},"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}}""")
+        val (json, bin) = parse(ByteBuffer.wrap(file.readBytes()))
+        val original = ByteArray(bin.remaining()).also { bin.get(it) }
+        val webp = ByteArrayOutputStream()
+        val bitmap = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888)
+        try {
+            bitmap.eraseColor(Color.argb(194, 40, 155, 239))
+            check(bitmap.compress(Bitmap.CompressFormat.WEBP_LOSSLESS, 100, webp))
+        } finally {
+            bitmap.recycle()
+        }
+        val extension = "EXT_texture_webp"
+        val texture = json.getJSONArray("textures").getJSONObject(0)
+        if (!withFallback) texture.remove("source")
+        texture.put("extensions", JSONObject().put(extension, JSONObject().put("source", 1)))
+        json.put("extensionsUsed", JSONArray().put("KHR_materials_unlit").put(extension))
+        if (!withFallback) json.put("extensionsRequired", JSONArray().put(extension))
+        val views = json.getJSONArray("bufferViews")
+        json.getJSONArray("images").put(JSONObject().put("mimeType", "image/webp").put("bufferView", views.length()))
+        views.put(JSONObject().put("buffer", 0).put("byteOffset", original.size).put("byteLength", webp.size()))
+        val bytes = original + webp.toByteArray()
+        json.getJSONArray("buffers").getJSONObject(0).put("byteLength", bytes.size)
+        writeFixtureGlb(file, json.toString().toByteArray(Charsets.UTF_8), bytes)
+    }
+
     @Test fun goldMetalReflectsEnoughLightToShowItsColor() {
         val file = File(context.cacheDir, "reflective-gold.glb")
         writeTexturedModelFixture(
@@ -111,6 +186,15 @@ class ModelViewerTest {
         rule.setContent { ModelViewer(item(file, Uri.fromFile(file)), {}) }
         assertRendered("4 × 3 × 0 м")
 
+        val color = sampleModelCenterColor()
+        val red = Color.red(color)
+        val green = Color.green(color)
+        val blue = Color.blue(color)
+        assertTrue("Expected visible gold, got RGB $red/$green/$blue",
+            red >= 135 && green >= 85 && red >= green + 8 && green >= blue + 20)
+    }
+
+    private fun sampleModelCenterColor(): Int {
         val frame = Bitmap.createBitmap(12, 12, Bitmap.Config.ARGB_8888)
         try {
             val copied = CountDownLatch(1)
@@ -126,12 +210,7 @@ class ModelViewerTest {
             }
             assertTrue("Model frame copy timed out", copied.await(5, TimeUnit.SECONDS))
             assertEquals(PixelCopy.SUCCESS, status)
-            val color = frame.getPixel(6, 6)
-            val red = Color.red(color)
-            val green = Color.green(color)
-            val blue = Color.blue(color)
-            assertTrue("Expected visible gold, got RGB $red/$green/$blue",
-                red >= 135 && green >= 85 && red >= green + 8 && green >= blue + 20)
+            return frame.getPixel(6, 6)
         } finally {
             frame.recycle()
         }
@@ -383,12 +462,16 @@ internal fun writeTexturedModelFixture(
         {"bufferView":1,"componentType":5126,"type":"VEC3","count":3},
         {"bufferView":2,"componentType":5126,"type":"VEC2","count":3}]}
     """.trimIndent().toByteArray(Charsets.UTF_8)
+    writeFixtureGlb(file, json, geometry.array() + image.toByteArray())
+}
+
+private fun writeFixtureGlb(file: File, json: ByteArray, binary: ByteArray) {
     val textPadding = (4 - json.size % 4) % 4
-    val binPadding = (4 - binary % 4) % 4
-    val size = 28 + json.size + textPadding + binary + binPadding
+    val binPadding = (4 - binary.size % 4) % 4
+    val size = 28 + json.size + textPadding + binary.size + binPadding
     val glb = ByteBuffer.allocate(size).order(ByteOrder.LITTLE_ENDIAN)
         .putInt(0x46546C67).putInt(2).putInt(size).putInt(json.size + textPadding).putInt(0x4E4F534A).put(json)
     repeat(textPadding) { glb.put(0x20) }
-    glb.putInt(binary + binPadding).putInt(0x004E4942).put(geometry.array()).put(image.toByteArray())
+    glb.putInt(binary.size + binPadding).putInt(0x004E4942).put(binary)
     file.writeBytes(glb.array())
 }

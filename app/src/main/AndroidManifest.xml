@@ -56,8 +56,11 @@
             android:label="@string/model_file_association">
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
+                <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="model/gltf-binary" />
+                <data android:mimeType="model/x-glb" />
+                <data android:mimeType="application/x-gltf-binary" />
                 <data android:mimeType="application/x-glb" />
                 <data android:mimeType="application/glb" />
                 <data android:mimeType="model/glb" />
@@ -79,8 +82,11 @@
             <!-- Resolve both exact MIME and suffix matches to this one component. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
+                <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="model/gltf-binary" />
+                <data android:mimeType="model/x-glb" />
+                <data android:mimeType="application/x-gltf-binary" />
                 <data android:mimeType="application/x-glb" />
                 <data android:mimeType="application/glb" />
                 <data android:mimeType="model/glb" />
@@ -110,6 +116,12 @@
                 <data android:pathSuffix=".STL" />
                 <data android:pathSuffix=".glb" />
                 <data android:pathSuffix=".GLB" />
+                <data android:pathSuffix=".Glb" />
+                <data android:pathSuffix=".gLb" />
+                <data android:pathSuffix=".glB" />
+                <data android:pathSuffix=".GLb" />
+                <data android:pathSuffix=".gLB" />
+                <data android:pathSuffix=".GlB" />
                 <data android:mimeType="*/*" />
             </intent-filter>
             <intent-filter>
@@ -121,6 +133,12 @@
                 <data android:pathSuffix=".STL" />
                 <data android:pathSuffix=".glb" />
                 <data android:pathSuffix=".GLB" />
+                <data android:pathSuffix=".Glb" />
+                <data android:pathSuffix=".gLb" />
+                <data android:pathSuffix=".glB" />
+                <data android:pathSuffix=".GLb" />
+                <data android:pathSuffix=".gLB" />
+                <data android:pathSuffix=".GlB" />
             </intent-filter>
             <!-- Local file URIs can have an empty authority, so match their scheme-specific part. -->
             <intent-filter>
@@ -129,6 +147,12 @@
                 <data android:scheme="file" />
                 <data android:sspSuffix=".glb" />
                 <data android:sspSuffix=".GLB" />
+                <data android:sspSuffix=".Glb" />
+                <data android:sspSuffix=".gLb" />
+                <data android:sspSuffix=".glB" />
+                <data android:sspSuffix=".GLb" />
+                <data android:sspSuffix=".gLB" />
+                <data android:sspSuffix=".GlB" />
                 <data android:sspSuffix=".stl" />
                 <data android:sspSuffix=".STL" />
                 <data android:mimeType="*/*" />
@@ -139,6 +163,12 @@
                 <data android:scheme="file" />
                 <data android:sspSuffix=".glb" />
                 <data android:sspSuffix=".GLB" />
+                <data android:sspSuffix=".Glb" />
+                <data android:sspSuffix=".gLb" />
+                <data android:sspSuffix=".glB" />
+                <data android:sspSuffix=".GLb" />
+                <data android:sspSuffix=".gLB" />
+                <data android:sspSuffix=".GlB" />
                 <data android:sspSuffix=".stl" />
                 <data android:sspSuffix=".STL" />
             </intent-filter>
