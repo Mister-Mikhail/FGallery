@@ -9,12 +9,16 @@ import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import com.google.android.filament.Camera
+import com.google.android.filament.ColorGrading
 import com.google.android.filament.Engine
 import com.google.android.filament.IndirectLight
 import com.google.android.filament.LightManager
 import com.google.android.filament.Renderer
 import com.google.android.filament.SwapChain
+import com.google.android.filament.SwapChainFlags
 import com.google.android.filament.Texture
+import com.google.android.filament.ToneMapper
+import com.google.android.filament.View
 import com.google.android.filament.Viewport
 import com.google.android.filament.gltfio.AssetLoader
 import com.google.android.filament.gltfio.FilamentAsset
@@ -126,7 +130,7 @@ private class RenderSession(
         }
         if (!window.isValid) return@guarded
         surface = window
-        swapChain = checkNotNull(engine).createSwapChain(window)
+        swapChain = checkNotNull(engine).createSwapChain(window, checkNotNull(objects).swapChainFlags)
         resize(width, height)
     }
 
@@ -243,10 +247,16 @@ private class RenderSession(
 }
 
 private class RenderObjects(private val engine: Engine) {
+    // Filament shades in linear light. Convert to the display's sRGB transfer function exactly once.
+    private val hardwareSrgb = SwapChain.isSRGBSwapChainSupported(engine)
+    val swapChainFlags = if (hardwareSrgb) SwapChainFlags.CONFIG_SRGB_COLORSPACE else 0L
+    private val displayColorGrading = if (hardwareSrgb) null else
+        ColorGrading.Builder().toneMapper(ToneMapper.Linear()).build(engine)
     val renderer = engine.createRenderer().apply {
         setClearOptions(Renderer.ClearOptions().apply {
             clear = true
-            clearColor = doubleArrayOf(0.07, 0.08, 0.10, 1.0)
+            // The dark background is authored in sRGB; the clear precedes display conversion.
+            clearColor = doubleArrayOf(0.006, 0.0072, 0.010, 1.0)
         })
     }
     private val scene = engine.createScene()
@@ -257,7 +267,9 @@ private class RenderObjects(private val engine: Engine) {
         setCamera(this@RenderObjects.camera)
         setScene(this@RenderObjects.scene)
         setShadowingEnabled(false)
-        setPostProcessingEnabled(false)
+        setPostProcessingEnabled(!hardwareSrgb)
+        setAntiAliasing(View.AntiAliasing.NONE)
+        displayColorGrading?.let(::setColorGrading)
     }
     private val materials = UbershaderProvider(engine)
     private val assets = AssetLoader(engine, materials, entities)
@@ -382,6 +394,7 @@ private class RenderObjects(private val engine: Engine) {
         materials.destroyMaterials()
         materials.destroy()
         engine.destroyView(view)
+        displayColorGrading?.let(engine::destroyColorGrading)
         engine.destroyScene(scene)
         fill?.let(engine::destroyIndirectLight)
         reflections?.let(engine::destroyTexture)

@@ -110,11 +110,17 @@ class ModelViewerTest {
         rule.setContent { ModelViewer(model, {}) }
         assertRendered("4 × 3 × 0 м")
         assertPreparedWebp(model, wasRequired = true)
-        val colors = sampleModelColors(wideSample = true)
-        val mostBlue = colors.maxBy { Color.blue(it) - Color.red(it) }
-        assertTrue("Expected a visible blue texture, got ${Integer.toHexString(mostBlue)}",
-            colors.any { color -> Color.blue(color) >= 120 && Color.blue(color) > Color.green(color) + 25 &&
-                Color.green(color) > Color.red(color) + 28 })
+        var colors = IntArray(0)
+        try {
+            rule.waitUntil(8_000) {
+                colors = sampleModelColors(wideSample = true)
+                colors.any { color -> Color.blue(color) >= 120 && Color.blue(color) > Color.green(color) + 25 &&
+                    Color.green(color) > Color.red(color) + 28 }
+            }
+        } catch (failure: androidx.compose.ui.test.ComposeTimeoutException) {
+            val counts = colors.toList().groupingBy { Integer.toHexString(it) }.eachCount()
+            throw AssertionError("Blue model texture was not visible. Frame sample: $counts", failure)
+        }
         assertArrayEquals(original, file.readBytes())
     }
 
