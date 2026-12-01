@@ -25,7 +25,8 @@ import kotlinx.coroutines.withContext
 internal enum class ModelLoadPhase { READING, PREPARING, CACHE }
 
 internal object ModelPreviewCache {
-    private const val VERSION = 3
+    private const val STL_VERSION = 3
+    private const val GLB_VERSION = 4
     private const val DISK_QUOTA = 384_000_000L
     private val preparation = Mutex()
 
@@ -45,7 +46,8 @@ internal object ModelPreviewCache {
             manager?.getMemoryInfo(memory)
             val limits = if (manager?.isLowRamDevice == true || memory.totalMem in 1L..3_000_000_000L)
                 ModelLimits.lowMemory else ModelLimits.standard
-            val key = "$VERSION|${format.extension}|${limits.textureEdge}|${item.uriKey}"
+            val cacheVersion = if (format == ModelFormat.GLB) GLB_VERSION else STL_VERSION
+            val key = "$cacheVersion|${format.extension}|${limits.textureEdge}|${item.uriKey}"
             val started = SystemClock.elapsedRealtime()
             onPhase(ModelLoadPhase.READING)
             // Resolve a new descriptor even on a cache hit to honor the current URI grant.

@@ -36,7 +36,7 @@ internal object GlbPreview {
     /** Returns true when preparation produced a new file, or false to reuse the validated staged GLB. */
     fun prepare(source: ByteBuffer, output: File, limits: ModelLimits, checkActive: () -> Unit): Boolean {
         limits.checkSource(source.remaining().toLong())
-        val (json, binary) = parse(source)
+        val (json, binary, changedEscapes) = parse(source)
         val views = json.optJSONArray("bufferViews") ?: error("GLB не содержит геометрию")
         require(views.length() in 1..MAX_BLOCKS) { "Слишком много блоков данных GLB" }
         val buffers = json.getJSONArray("buffers")
@@ -80,8 +80,8 @@ internal object GlbPreview {
         }
         val imageTextures = (0 until images.length()).map { textures.getValue(images.getJSONObject(it).getInt("bufferView")) }
         val textureEdge = textureEdge(imageTextures, limits)
-        if (!changedScene && !removedExtras && !changedTextures && source.remaining() <= limits.preparedBytes &&
-            imageTextures.none { it.needsPng(textureEdge) }) {
+        if (!changedScene && !removedExtras && !changedTextures && !changedEscapes &&
+            source.remaining() <= limits.preparedBytes && imageTextures.none { it.needsPng(textureEdge) }) {
             return false
         }
         // Reserve room for updated byte offsets and MIME strings before writing the single BIN chunk.
@@ -125,7 +125,7 @@ internal object GlbPreview {
                 }
             }
             buffer.put("byteLength", packed.size)
-            json.toString()
+            json.toString().withLiteralSlashes()
         }
         return true
     }
@@ -219,7 +219,9 @@ internal object GlbPreview {
             .optJSONObject("extras")?.optBoolean("fgalleryReducedStl") == true
     }
 
-    private fun parse(source: ByteBuffer): Pair<JSONObject, ByteBuffer> {
+    private data class ParsedGlb(val json: JSONObject, val binary: ByteBuffer, val changedEscapes: Boolean)
+
+    private fun parse(source: ByteBuffer): ParsedGlb {
         val data = source.duplicate().order(ByteOrder.LITTLE_ENDIAN)
         val size = data.remaining()
         require(size >= 20) { "Недопустимый размер GLB" }
@@ -229,14 +231,43 @@ internal object GlbPreview {
         require(jsonLength <= MAX_JSON_BYTES) { "Слишком сложное описание GLB" }
         val jsonText = ByteArray(jsonLength).also { data.get(it) }.toString(Charsets.UTF_8).trim()
         validateJsonDepth(jsonText)
-        val json = JSONObject(jsonText)
+        val normalizedJson = jsonText.withLiteralSlashes()
+        val json = JSONObject(normalizedJson)
         require(json.getJSONObject("asset").getString("version") == "2.0") { "Поддерживается только GLB 2.0" }
         require(data.remaining() >= 8) { "GLB не содержит бинарных данных" }
         val binaryLength = data.int
         require(data.int == BIN_CHUNK && binaryLength == data.remaining() && binaryLength % 4 == 0) {
             "Повреждённый бинарный блок GLB"
         }
-        return json to data.slice().order(ByteOrder.LITTLE_ENDIAN)
+        return ParsedGlb(json, data.slice().order(ByteOrder.LITTLE_ENDIAN), normalizedJson !== jsonText)
+    }
+
+    /** cgltf uses the raw MIME string for decoder lookup. Android's JSON writer escapes every slash. */
+    private fun String.withLiteralSlashes(): String {
+        var index = indexOf('\\')
+        if (index < 0) return this
+        var output: StringBuilder? = null
+        var copiedUntil = 0
+        while (index < lastIndex) {
+            if (this[index] != '\\') {
+                index++
+                continue
+            }
+            val escapeLength = when {
+                this[index + 1] == '/' -> 2
+                this[index + 1] == 'u' && regionMatches(index + 1, "u002f", 0, 5, ignoreCase = true) -> 6
+                else -> 0
+            }
+            if (escapeLength == 0) {
+                index += 2
+                continue
+            }
+            val builder = output ?: StringBuilder(length).also { output = it }
+            builder.append(this, copiedUntil, index).append('/')
+            index += escapeLength
+            copiedUntil = index
+        }
+        return output?.append(this, copiedUntil, length)?.toString() ?: this
     }
 
     private fun validateJsonDepth(text: String) {

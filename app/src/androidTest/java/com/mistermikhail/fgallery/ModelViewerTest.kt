@@ -107,6 +107,30 @@ class ModelViewerTest {
         assertArrayEquals(original, file.readBytes())
     }
 
+    @Test fun glbWithEscapedMimeRepacksASmallTexture() {
+        val file = File(context.cacheDir, "escaped-png.glb")
+        writeTexturedModelFixture(file, textureWidth = 32)
+        val data = ByteBuffer.wrap(file.readBytes())
+        val (json, bin) = parse(data)
+        val binary = ByteArray(bin.remaining()).also { bin.get(it) }
+        val name = "part\\/left"
+        json.getJSONArray("nodes").getJSONObject(0).put("name", name)
+        val escapedJson = json.toString().replace("""image\/png""", """image\u002Fpng""")
+        assertTrue(escapedJson.contains("""image\u002Fpng"""))
+        writeFixtureGlb(file, escapedJson.toByteArray(Charsets.UTF_8), binary)
+        val original = file.readBytes()
+        val prepared = runBlocking {
+            ModelPreviewCache.load(context, item(file, Uri.fromFile(file)), ModelFormat.GLB)
+        }
+        val header = prepared.duplicate().order(ByteOrder.LITTLE_ENDIAN)
+        val jsonBytes = ByteArray(header.getInt(12))
+        header.position(20)
+        header.get(jsonBytes)
+        assertTrue(jsonBytes.toString(Charsets.UTF_8).contains("image/png"))
+        assertEquals(name, parse(prepared).first.getJSONArray("nodes").getJSONObject(0).getString("name"))
+        assertArrayEquals(original, file.readBytes())
+    }
+
     @Test fun glbWithRequiredWebpShowsColorAndPreservesAlpha() {
         val file = File(context.cacheDir, "required-webp.glb")
         writeWebpFixture(file, withFallback = false)
@@ -124,14 +148,6 @@ class ModelViewerTest {
             }
         } catch (failure: androidx.compose.ui.test.ComposeTimeoutException) {
             val counts = colors.toList().groupingBy { Integer.toHexString(it) }.eachCount()
-            val screenshot = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
-                .uiAutomation.takeScreenshot()
-            screenshot?.let { bitmap ->
-                File(context.cacheDir, "webp-render-diagnostic.png").outputStream().use {
-                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
-                }
-                bitmap.recycle()
-            }
             throw AssertionError("Blue model texture was not visible. Frame sample: $counts", failure)
         }
         assertArrayEquals(original, file.readBytes())
@@ -145,10 +161,6 @@ class ModelViewerTest {
 
     private fun assertPreparedWebp(model: MediaItem, wasRequired: Boolean) {
         val prepared = runBlocking { ModelPreviewCache.load(context, model, ModelFormat.GLB) }
-        if (wasRequired) {
-            val bytes = ByteArray(prepared.remaining()).also { prepared.duplicate().get(it) }
-            File(context.cacheDir, "webp-prepared-diagnostic.glb").writeBytes(bytes)
-        }
         val (json, bin) = parse(prepared)
         val texture = json.getJSONArray("textures").getJSONObject(0)
         assertEquals(1, texture.getInt("source"))
@@ -468,9 +480,10 @@ internal fun writeTexturedModelFixture(
     material: String = """{"doubleSided":true,"alphaMode":"BLEND","pbrMetallicRoughness":{
         "baseColorTexture":{"index":0},"metallicFactor":0,"roughnessFactor":0.8}}""",
     requiredExtension: String? = null,
+    textureWidth: Int = 2050,
 ) {
     val image = ByteArrayOutputStream()
-    val bitmap = Bitmap.createBitmap(2050, 8, Bitmap.Config.ARGB_8888)
+    val bitmap = Bitmap.createBitmap(textureWidth, 8, Bitmap.Config.ARGB_8888)
     bitmap.eraseColor(Color.argb(190, 255, 90, 35))
     bitmap.compress(Bitmap.CompressFormat.PNG, 100, image)
     bitmap.recycle()
