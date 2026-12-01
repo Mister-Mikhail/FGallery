@@ -14,7 +14,7 @@ case "${GITHUB_REF_NAME:-}" in
 esac
 if "$extended_qa"; then
     # Keep a live copy even if the virtual device disconnects.
-    adb logcat -v brief -s FGallery3D:V FGallery3DQA:I FGalleryCleanupQA:I AndroidRuntime:E libc:F > "$destination/model-device.log" &
+    adb logcat -v brief -s FGallery3D:V FGallery3DQA:I Filament:V FGalleryCleanupQA:I AndroidRuntime:E libc:F > "$destination/model-device.log" &
     log_pid=$!
     trap 'kill "$log_pid" 2>/dev/null || true' EXIT
     test_args=(-Pandroid.testInstrumentationRunnerArguments.timeout_msec=90000)
@@ -44,6 +44,11 @@ else
 fi
 
 if [ "$result" -ne 0 ] && "$extended_qa"; then
+    if [ "${GITHUB_REF_NAME:-}" = "fix/glb-webp-file-opening" ]; then
+        for file in webp-prepared-diagnostic.glb webp-render-diagnostic.png; do
+            adb exec-out run-as com.mistermikhail.fgallery cat "cache/$file" > "$destination/$file" || true
+        done
+    fi
     adb devices -l > "$destination/runner-devices.log" || true
     sudo dmesg --ctime | tail -120 > "$destination/runner-kernel.log" || true
     free -m > "$destination/runner-memory.log" || true

@@ -67,6 +67,11 @@ class ModelViewerTest {
         rule.onNodeWithText("Сбросить").performClick()
         rule.onNodeWithText("400 × 300 × 0 см").assertIsDisplayed()
 
+        val pngColors = sampleModelColors(wideSample = true)
+        val mostOrange = pngColors.maxBy { Color.red(it) - Color.blue(it) }
+        assertTrue("Reference PNG frame color is ${Integer.toHexString(mostOrange)}",
+            pngColors.any { Color.red(it) > Color.green(it) + 22 && Color.green(it) > Color.blue(it) + 8 })
+
         val cache = File(context.cacheDir, "model-previews").listFiles().orEmpty().filter { it.extension == "glb" }
         val rendered = runBlocking { ModelPreviewCache.load(context, item, ModelFormat.GLB) }
         val (json, bin) = parse(rendered)
@@ -119,6 +124,14 @@ class ModelViewerTest {
             }
         } catch (failure: androidx.compose.ui.test.ComposeTimeoutException) {
             val counts = colors.toList().groupingBy { Integer.toHexString(it) }.eachCount()
+            val screenshot = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
+                .uiAutomation.takeScreenshot()
+            screenshot?.let { bitmap ->
+                File(context.cacheDir, "webp-render-diagnostic.png").outputStream().use {
+                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
+                }
+                bitmap.recycle()
+            }
             throw AssertionError("Blue model texture was not visible. Frame sample: $counts", failure)
         }
         assertArrayEquals(original, file.readBytes())
@@ -132,6 +145,10 @@ class ModelViewerTest {
 
     private fun assertPreparedWebp(model: MediaItem, wasRequired: Boolean) {
         val prepared = runBlocking { ModelPreviewCache.load(context, model, ModelFormat.GLB) }
+        if (wasRequired) {
+            val bytes = ByteArray(prepared.remaining()).also { prepared.duplicate().get(it) }
+            File(context.cacheDir, "webp-prepared-diagnostic.glb").writeBytes(bytes)
+        }
         val (json, bin) = parse(prepared)
         val texture = json.getJSONArray("textures").getJSONObject(0)
         assertEquals(1, texture.getInt("source"))
