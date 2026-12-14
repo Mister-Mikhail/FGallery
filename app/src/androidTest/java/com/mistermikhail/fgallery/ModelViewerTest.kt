@@ -9,17 +9,26 @@ import android.os.Debug
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Log
 import android.view.PixelCopy
 import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.pinch
+import androidx.compose.ui.test.swipe
 import androidx.core.content.FileProvider
 import com.mistermikhail.fgallery.data.MediaItem
 import com.mistermikhail.fgallery.data.MediaKind
@@ -28,6 +37,7 @@ import com.mistermikhail.fgallery.data.models.ModelLoadPhase
 import com.mistermikhail.fgallery.data.models.ModelPreviewCache
 import com.mistermikhail.fgallery.ui.ModelSurface
 import com.mistermikhail.fgallery.ui.ModelViewer
+import com.mistermikhail.fgallery.ui.StlDisplayMode
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
@@ -237,8 +247,8 @@ class ModelViewerTest {
         return colors[center * 12 + center]
     }
 
-    private fun sampleModelColors(wideSample: Boolean): IntArray {
-        val frame = Bitmap.createBitmap(12, 12, Bitmap.Config.ARGB_8888)
+    private fun sampleModelColors(wideSample: Boolean, edge: Int = 12): IntArray {
+        val frame = Bitmap.createBitmap(edge, edge, Bitmap.Config.ARGB_8888)
         try {
             val copied = CountDownLatch(1)
             var status = PixelCopy.ERROR_UNKNOWN
@@ -298,6 +308,72 @@ class ModelViewerTest {
         rule.waitForIdle()
         rule.runOnIdle { selection.value = item(file, Uri.fromFile(file)) }
         assertRendered("6 × 4 × 0 ед. модели")
+    }
+
+    @Test fun allStlModesKeepCameraAndDrawSmallMesh() = checkStlModes(8, 6, 8)
+
+    @Test fun allStlModesKeepCameraAndDrawMillionTriangleMesh() = checkStlModes(800, 625, 30)
+
+    private fun checkStlModes(columns: Int, rows: Int, photoSeconds: Int) {
+        val file = File.createTempFile("stl-modes-", ".stl", context.cacheDir)
+        try {
+            writeBenchmarkStl(file, columns, rows)
+            val selection = mutableStateOf<MediaItem?>(item(file, Uri.fromFile(file)))
+            rule.setContent { selection.value?.let { ModelViewer(it, {}) } }
+            assertRendered("$columns × $rows × 0 ед. модели", 60_000)
+            val menu = rule.onNodeWithTag("stl-display-mode")
+            menu.assertIsDisplayed()
+            menu.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "С освещением"))
+            val gestures = rule.onNodeWithTag("model-gestures")
+            gestures.performTouchInput {
+                swipe(start = center, end = center + Offset(width * 0.13f, height * 0.08f))
+                pinch(
+                    start0 = center - Offset(width * 0.13f, 0f), end0 = center - Offset(width * 0.18f, height * 0.05f),
+                    start1 = center + Offset(width * 0.13f, 0f), end1 = center + Offset(width * 0.21f, 0f),
+                )
+            }
+            SystemClock.sleep(250)
+            val cameraFrame = sampleModelColors(wideSample = true, edge = 96)
+            fun select(mode: StlDisplayMode) {
+                val started = SystemClock.elapsedRealtime()
+                menu.performClick()
+                rule.onNodeWithTag("stl-mode-${mode.name}").performClick()
+                val description = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, mode.label)
+                rule.waitUntil(20_000) { rule.onAllNodes(description).fetchSemanticsNodes().isNotEmpty() }
+                Log.i("FGallery3DQA", "stl_switch,triangles=${columns * rows * 2},mode=$mode,ms=${SystemClock.elapsedRealtime() - started}")
+            }
+            for (mode in StlDisplayMode.entries.filterNot { it == StlDisplayMode.SHADED || it == StlDisplayMode.PHOTO }) {
+                select(mode)
+                assertTrue("No change for $mode", !cameraFrame.contentEquals(sampleModelColors(wideSample = true, edge = 96)))
+                if (mode == StlDisplayMode.POINTS) rule.onNodeWithTag("stl-point-size").assertIsDisplayed()
+            }
+            select(StlDisplayMode.PHOTO)
+            if (photoSeconds != 8) {
+                rule.onNodeWithContentDescription("Настройки фотореалистичного рендера").performClick()
+                rule.onNodeWithText("8 с").performClick()
+                rule.onNodeWithText("$photoSeconds с").performClick()
+                rule.onNodeWithText("Применить").performClick()
+            }
+            rule.waitUntil(35_000) { rule.onAllNodesWithTag("stl-photo-frame").fetchSemanticsNodes().isNotEmpty() }
+            val stop = rule.onAllNodesWithTag("stl-photo-stop")
+            if (stop.fetchSemanticsNodes().isNotEmpty()) rule.onNodeWithTag("stl-photo-stop").performClick()
+            rule.onNodeWithTag("stl-photo-restart").assertIsDisplayed()
+            select(StlDisplayMode.SHADED)
+            assertArrayEquals("Mode switching changed the camera", cameraFrame, sampleModelColors(wideSample = true, edge = 96))
+            repeat(3) {
+                select(StlDisplayMode.WIREFRAME)
+                select(StlDisplayMode.SHADED)
+            }
+            assertArrayEquals("Repeated mode switching changed the camera", cameraFrame, sampleModelColors(wideSample = true, edge = 96))
+            select(StlDisplayMode.PHOTO)
+            rule.runOnIdle { selection.value = null }
+            rule.waitForIdle()
+            rule.runOnIdle { selection.value = item(file, Uri.fromFile(file)) }
+            assertRendered("$columns × $rows × 0 ед. модели", 60_000)
+            menu.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "С освещением"))
+        } finally {
+            file.delete()
+        }
     }
 
     @Test fun glbBeyondTheFormerSizeLimitDrawsTheCompleteMesh() {

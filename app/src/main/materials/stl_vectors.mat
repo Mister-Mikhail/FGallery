@@ -1,0 +1,22 @@
+material {
+    name : StlVectors,
+    shadingModel : unlit,
+    doubleSided : true,
+    parameters : [
+        { type : float4, name : tint },
+        { type : float, name : size }
+    ]
+}
+
+vertex {
+    void materialVertex(inout MaterialVertexInputs material) {
+        gl_PointSize = materialParams.size;
+    }
+}
+
+fragment {
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        material.baseColor = materialParams.tint;
+    }
+}

@@ -1,6 +1,8 @@
 package com.mistermikhail.fgallery.ui
 
 import android.content.Context
+import android.content.res.Resources
+import android.graphics.Bitmap
 import android.os.Handler
 import android.os.HandlerThread
 import android.util.Log
@@ -25,7 +27,19 @@ import com.google.android.filament.gltfio.FilamentAsset
 import com.google.android.filament.gltfio.Gltfio
 import com.google.android.filament.gltfio.ResourceLoader
 import com.google.android.filament.gltfio.UbershaderProvider
+import com.mistermikhail.fgallery.data.models.GlbPreview
+import com.mistermikhail.fgallery.data.models.StlCoordinates
+import com.mistermikhail.fgallery.data.models.StlGeometry
+import com.mistermikhail.fgallery.data.models.normalLines
 import java.nio.ByteBuffer
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.atan
 import kotlin.math.cos
@@ -37,16 +51,29 @@ import kotlin.math.tan
 
 internal data class ModelDimensions(val width: Double, val height: Double, val depth: Double)
 
+internal sealed interface StlPhotoUpdate {
+    data object Preparing : StlPhotoUpdate
+    data class Frame(val bitmap: Bitmap, val samples: Int) : StlPhotoUpdate
+    data class Done(val failed: Boolean) : StlPhotoUpdate
+}
+
 internal class ModelSurface(
     context: Context,
     data: ByteBuffer,
     onFrame: (ModelDimensions) -> Unit,
+    isStl: Boolean = false,
+    onMode: (StlDisplayMode, Boolean) -> Unit = { _, _ -> },
+    onPhoto: (StlPhotoUpdate) -> Unit = {},
     onError: () -> Unit,
 ) : SurfaceView(context), SurfaceHolder.Callback {
     private val worker = ModelRenderThread.handler
-    private val session = RenderSession(data, { bounds -> post { if (!released) onFrame(bounds) } }) {
-        post { if (!released) onError() }
-    }
+    private val session = RenderSession(
+        data, isStl, context.resources, worker,
+        { bounds -> post { if (!released) onFrame(bounds) } },
+        { mode, applied -> post { if (!released) onMode(mode, applied) } },
+        { update -> post { if (!released) onPhoto(update) } },
+        { post { if (!released) onError() } },
+    )
     private var released = false
 
     init {
@@ -64,6 +91,18 @@ internal class ModelSurface(
 
     fun fit(resetAngles: Boolean) {
         worker.post { session.fit(resetAngles) }
+    }
+
+    fun setStlMode(mode: StlDisplayMode, pointSize: Float, settings: StlPhotoSettings) {
+        worker.post { session.setMode(mode, pointSize, settings) }
+    }
+
+    fun stopStlPhoto() {
+        worker.post { session.stopPhoto() }
+    }
+
+    fun restartStlPhoto() {
+        worker.post { session.restartPhoto() }
     }
 
     fun release() {
@@ -96,7 +135,12 @@ private object ModelRenderThread {
 /** Owns all Filament calls, including asset parsing and renderer teardown, on the render thread. */
 private class RenderSession(
     private var model: ByteBuffer?,
+    isStl: Boolean,
+    private val resources: Resources,
+    private val handler: Handler,
     private val onFrame: (ModelDimensions) -> Unit,
+    private val onMode: (StlDisplayMode, Boolean) -> Unit,
+    private val onPhoto: (StlPhotoUpdate) -> Unit,
     private val onError: () -> Unit,
 ) {
     private var engine: Engine? = null
@@ -110,6 +154,19 @@ private class RenderSession(
     private var width = 0
     private var height = 0
     private val orbit = OrbitCamera()
+    private var stlModel = if (isStl) model else null
+    private var stlGeometry: StlGeometry? = null
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var normalsJob: Job? = null
+    private var photoJob: Job? = null
+    private var normalsGeneration = 0L
+    private var photoGeneration = 0L
+    private var mode = StlDisplayMode.SHADED
+    private var appliedMode = StlDisplayMode.SHADED
+    private var pointSize = 3f
+    private var photoSettings = StlPhotoSettings()
+    private var photoStopped = false
+    private val photoStart = Runnable(::launchPhoto)
     private val frameCallback = Choreographer.FrameCallback { timestamp ->
         framePending = false
         guarded { draw(timestamp) }
@@ -139,27 +196,176 @@ private class RenderSession(
         this.width = width
         this.height = height
         objects?.view?.viewport = Viewport(0, 0, width, height)
+        if (!firstFrame) schedulePhoto()
         invalidate()
     }
 
     fun setActive(value: Boolean) {
         if (closed || active == value) return
         active = value
-        if (active) invalidate() else cancelFrame()
+        if (active) {
+            if (!firstFrame) schedulePhoto()
+            invalidate()
+        } else {
+            cancelPhoto()
+            cancelFrame()
+        }
     }
 
     fun changeCamera(dragX: Float, dragY: Float, zoom: Float, pan: Boolean) {
         if (closed || height <= 0) return
         if (pan) orbit.pan(dragX / height, dragY / height, zoom)
         else orbit.rotate(dragX, dragY)
+        schedulePhoto()
         invalidate()
     }
 
     fun fit(resetAngles: Boolean) {
         if (closed) return
         orbit.fit(resetAngles)
+        schedulePhoto()
         invalidate()
     }
+
+    private fun geometry(): StlGeometry = stlGeometry ?: GlbPreview.stlGeometry(checkNotNull(stlModel))
+        .also { stlGeometry = it }
+
+    fun setMode(next: StlDisplayMode, size: Float, settings: StlPhotoSettings) {
+        if (closed || stlModel == null) return
+        val changed = next != mode
+        val settingsChanged = photoSettings != settings
+        pointSize = size
+        photoSettings = settings
+        if (changed) {
+            normalsGeneration++
+            normalsJob?.cancel()
+            normalsJob = null
+            cancelPhoto()
+            photoStopped = false
+            mode = next
+        }
+        if (firstFrame) return
+        if (changed || appliedMode != mode || mode == StlDisplayMode.POINTS) applyMode()
+        if (mode == StlDisplayMode.PHOTO && (changed || settingsChanged)) {
+            photoStopped = false
+            schedulePhoto()
+        }
+    }
+
+    private fun applyMode() {
+        val content = objects ?: return
+        try {
+            if (mode == StlDisplayMode.SHADED && appliedMode == mode) return
+            val gpu = content.stlModes(resources)
+            if (mode == StlDisplayMode.NORMALS && !gpu.normalsReady) {
+                val mesh = geometry()
+                val coordinates = content.stlCoordinates
+                if (normalsJob?.isActive == true) return
+                val generation = ++normalsGeneration
+                normalsJob = scope.launch {
+                    try {
+                        val lines = mesh.normalLines(coordinates) { ensureActive() }
+                        handler.post {
+                            if (closed || generation != normalsGeneration) return@post
+                            try {
+                                gpu.installNormals(lines)
+                                applyMode()
+                            } catch (failure: Exception) {
+                                modeFailed(failure)
+                            }
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        handler.post { if (!closed && generation == normalsGeneration) modeFailed(failure) }
+                    }
+                }
+                return
+            }
+            gpu.display(mode, pointSize, if (mode == StlDisplayMode.POINTS) geometry() else null)
+            appliedMode = mode
+            pendingModeFrame = mode
+            invalidate()
+        } catch (failure: Exception) {
+            modeFailed(failure)
+        }
+    }
+
+    private fun modeFailed(failure: Exception) {
+        Log.w("FGallery3D", "STL inspection mode failed", failure)
+        onMode(mode, false)
+    }
+
+    private fun schedulePhoto() {
+        if (mode != StlDisplayMode.PHOTO || !active || firstFrame) return
+        cancelPhoto()
+        // Once the user stops a render, camera motion keeps the interactive view until Restart.
+        onPhoto(StlPhotoUpdate.Preparing)
+        if (photoStopped) {
+            onPhoto(StlPhotoUpdate.Done(false))
+        } else {
+            handler.postDelayed(photoStart, 180)
+        }
+    }
+
+    private fun launchPhoto() {
+        if (closed || !active || swapChain == null || width <= 0 || height <= 0 ||
+            mode != StlDisplayMode.PHOTO || photoStopped) return
+        val content = objects ?: return
+        val camera = orbit.snapshot(width.toDouble() / height)
+        val settings = photoSettings
+        val generation = ++photoGeneration
+        val mesh = try {
+            geometry()
+        } catch (failure: Exception) {
+            Log.w("FGallery3D", "STL photo geometry failed", failure)
+            onPhoto(StlPhotoUpdate.Done(true))
+            return
+        }
+        val coordinates = content.stlCoordinates
+        val floor = -(checkNotNull(content.dimensions).height * coordinates.scale * 0.5).toFloat() - 0.015f
+        photoJob = scope.launch {
+            var receivedFrame = false
+            try {
+                renderStlPhoto(mesh, coordinates, camera, floor, settings, { ensureActive() }) { frame, samples ->
+                    receivedFrame = true
+                    handler.post {
+                        if (!closed && generation == photoGeneration) onPhoto(StlPhotoUpdate.Frame(frame, samples))
+                    }
+                }
+                handler.post {
+                    if (!closed && generation == photoGeneration) onPhoto(StlPhotoUpdate.Done(!receivedFrame))
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                Log.w("FGallery3D", "STL photo render failed", failure)
+                handler.post { if (!closed && generation == photoGeneration) onPhoto(StlPhotoUpdate.Done(true)) }
+            }
+        }
+    }
+
+    fun stopPhoto() {
+        if (mode != StlDisplayMode.PHOTO) return
+        photoStopped = true
+        cancelPhoto()
+        onPhoto(StlPhotoUpdate.Done(false))
+    }
+
+    fun restartPhoto() {
+        if (mode != StlDisplayMode.PHOTO) return
+        photoStopped = false
+        schedulePhoto()
+    }
+
+    private fun cancelPhoto() {
+        photoGeneration++
+        handler.removeCallbacks(photoStart)
+        photoJob?.cancel()
+        photoJob = null
+    }
+
+    private var pendingModeFrame: StlDisplayMode? = null
 
     private fun invalidate() {
         if (closed || !active || swapChain == null || framePending || width <= 0 || height <= 0) return
@@ -188,12 +394,18 @@ private class RenderSession(
         }
         view.renderer.render(view.view)
         view.renderer.endFrame()
+        pendingModeFrame?.let { applied ->
+            pendingModeFrame = null
+            if (applied == mode) onMode(applied, true)
+        }
         if (firstFrame) {
             // Initial uploads and shader compilation can outlast a small-frame deadline.
             // Keep this GPU confirmation on the renderer thread, ahead of showing dimensions.
             check(engine?.flushAndWait(20_000_000_000L) == true) { "First model frame timed out" }
             firstFrame = false
             onFrame(checkNotNull(view.dimensions))
+            if (mode != StlDisplayMode.SHADED) applyMode()
+            schedulePhoto()
             // Render once more after the initial uploads reach the swap chain.
             invalidate()
         }
@@ -206,6 +418,7 @@ private class RenderSession(
             engine?.flushAndWait()
         }
         swapChain = null
+        cancelPhoto()
         // SurfaceView owns this window and releases it when its holder is destroyed.
         surface = null
     }
@@ -213,7 +426,10 @@ private class RenderSession(
     fun close() {
         if (closed) return
         closed = true
+        scope.cancel()
         detach()
+        stlModel = null
+        stlGeometry = null
         try {
             objects?.destroy()
         } finally {
@@ -276,11 +492,18 @@ private class RenderObjects(private val engine: Engine) {
     private val resources = ResourceLoader(engine)
     private var asset: FilamentAsset? = null
     private var loading = false
+    private var stlModes: StlGpuModes? = null
+    lateinit var stlCoordinates: StlCoordinates
+        private set
     var dimensions: ModelDimensions? = null
         private set
     private var fill: IndirectLight? = null
     private var reflections: Texture? = null
     private val lights = mutableListOf<Int>()
+
+    fun stlModes(resources: Resources): StlGpuModes = stlModes ?: StlGpuModes(
+        engine, scene, checkNotNull(asset), resources,
+    ).also { stlModes = it }
 
     fun load(model: ByteBuffer) {
         val loaded = assets.createAsset(model) ?: error("Invalid GLB asset")
@@ -295,6 +518,7 @@ private class RenderObjects(private val engine: Engine) {
         dimensions = ModelDimensions(w * 2, h * 2, d * 2)
         // Fit a unit sphere for a stable camera without changing the reported source dimensions.
         val scale = (1.0 / radius).toFloat()
+        stlCoordinates = StlCoordinates(x, y, z, scale)
         val transforms = engine.transformManager
         transforms.setTransform(
             transforms.getInstance(loaded.root),
@@ -384,6 +608,8 @@ private class RenderObjects(private val engine: Engine) {
     }
 
     fun destroy() {
+        stlModes?.destroy()
+        stlModes = null
         if (loading) resources.asyncCancelLoad()
         asset?.let {
             scene.removeEntities(it.renderableEntities)
@@ -445,17 +671,24 @@ private class OrbitCamera {
         }
     }
 
-    fun apply(camera: Camera, aspect: Double) {
+    fun snapshot(aspect: Double): StlCamera {
         val vertical = fov * PI / 360
         val horizontal = atan(tan(vertical) * aspect)
         distance = 1.08 * scale / sin(minOf(vertical, horizontal))
-        val near = (distance * 0.025).coerceIn(0.0005, 0.02)
-        camera.setProjection(fov, aspect, near, distance + 100, Camera.Fov.VERTICAL)
-        camera.lookAt(
+        return StlCamera(
             offsetX + distance * cos(pitch) * sin(yaw),
             offsetY + distance * sin(pitch),
             offsetZ + distance * cos(pitch) * cos(yaw),
-            offsetX, offsetY, offsetZ, 0.0, 1.0, 0.0,
+            offsetX, offsetY, offsetZ, fov, aspect,
+            (distance * 0.025).coerceIn(0.0005, 0.02), distance + 100,
+        )
+    }
+
+    fun apply(camera: Camera, aspect: Double) {
+        val pose = snapshot(aspect)
+        camera.setProjection(pose.fov, aspect, pose.near, pose.far, Camera.Fov.VERTICAL)
+        camera.lookAt(
+            pose.eyeX, pose.eyeY, pose.eyeZ, pose.targetX, pose.targetY, pose.targetZ, 0.0, 1.0, 0.0,
         )
     }
 }

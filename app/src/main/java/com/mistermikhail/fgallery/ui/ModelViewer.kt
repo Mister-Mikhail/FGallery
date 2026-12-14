@@ -6,6 +6,7 @@ import android.content.Intent
 import android.os.SystemClock
 import android.util.Log
 import android.widget.Toast
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -22,15 +23,23 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -41,10 +50,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -81,6 +95,14 @@ internal fun ModelViewer(
     var phase by remember(item, attempt) { mutableStateOf(ModelLoadPhase.READING) }
     var renderStarted by remember(item, attempt) { mutableLongStateOf(0L) }
     var unit by rememberSaveable(item.uriKey) { mutableStateOf(DimensionUnit.METERS) }
+    var mode by remember(item, attempt) { mutableStateOf(StlDisplayMode.SHADED) }
+    var appliedMode by remember(item, attempt) { mutableStateOf(StlDisplayMode.SHADED) }
+    var modeFailed by remember(item, attempt) { mutableStateOf(false) }
+    var pointSize by rememberSaveable { mutableStateOf(3f) }
+    var photoSettings by remember { mutableStateOf(StlPhotoSettings()) }
+    var photoFrame by remember(item, attempt) { mutableStateOf<StlPhotoUpdate.Frame?>(null) }
+    var photoStatus by remember(item, attempt) { mutableStateOf<StlPhotoUpdate>(StlPhotoUpdate.Preparing) }
+    var photoOptions by remember(item, attempt, mode) { mutableStateOf(false) }
 
     LaunchedEffect(item, attempt, error) {
         if (error != null || model != null) return@LaunchedEffect
@@ -127,29 +149,60 @@ internal fun ModelViewer(
             }
         } else if (data != null) {
             var surface by remember(data) { mutableStateOf<ModelSurface?>(null) }
-            AndroidView(
-                factory = { viewContext ->
-                    ModelSurface(viewContext, data, {
-                        bounds = it
-                        if (renderStarted > 0L) {
-                            Log.i("FGallery3D", "format=$format first_frame_ms=${SystemClock.elapsedRealtime() - renderStarted}")
-                            renderStarted = 0L
-                        }
-                    }) {
-                        error = "Не удалось отобразить модель"
-                    }.also { surface = it }
-                },
-                modifier = Modifier.fillMaxSize(),
-                onRelease = ModelSurface::release,
-                update = {},
-            )
+            key(data) {
+                AndroidView(
+                    factory = { viewContext ->
+                        ModelSurface(
+                            viewContext, data, onFrame = {
+                                bounds = it
+                                if (renderStarted > 0L) {
+                                    Log.i("FGallery3D", "format=$format first_frame_ms=${SystemClock.elapsedRealtime() - renderStarted}")
+                                    renderStarted = 0L
+                                }
+                            },
+                            isStl = format == ModelFormat.STL,
+                            onMode = { changed, applied ->
+                                if (changed == mode && applied) appliedMode = changed
+                                if (changed == mode) modeFailed = !applied
+                            },
+                            onPhoto = { update ->
+                                if (mode == StlDisplayMode.PHOTO) {
+                                    photoStatus = update
+                                    when (update) {
+                                        is StlPhotoUpdate.Frame -> photoFrame = update
+                                        StlPhotoUpdate.Preparing -> photoFrame = null
+                                        is StlPhotoUpdate.Done -> Unit
+                                    }
+                                }
+                            },
+                            onError = { error = "Не удалось отобразить модель" },
+                        ).also { surface = it }
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                    onRelease = ModelSurface::release,
+                    update = {},
+                )
+            }
+            if (mode == StlDisplayMode.PHOTO) {
+                photoFrame?.let { frame ->
+                    Image(
+                        bitmap = remember(frame.bitmap) { frame.bitmap.asImageBitmap() },
+                        contentDescription = "Фотореалистичный кадр",
+                        modifier = Modifier.fillMaxSize().testTag("stl-photo-frame"),
+                        contentScale = ContentScale.Fit,
+                    )
+                }
+            }
             val rendered = surface
             if (rendered != null) {
+                LaunchedEffect(rendered, mode, pointSize, photoSettings) {
+                    rendered.setStlMode(mode, pointSize, photoSettings)
+                }
                 LifecycleResumeEffect(rendered) {
                     rendered.setRenderingActive(true)
                     onPauseOrDispose { rendered.setRenderingActive(false) }
                 }
-                Box(Modifier.fillMaxSize().pointerInput(rendered) {
+                Box(Modifier.fillMaxSize().testTag("model-gestures").pointerInput(rendered) {
                     awaitEachGesture {
                         val first = awaitFirstDown(requireUnconsumed = false)
                         var motion = Offset.Zero
@@ -191,6 +244,36 @@ internal fun ModelViewer(
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
+                    if (mode != appliedMode || modeFailed) {
+                        Text(
+                            if (modeFailed) "Режим не удалось включить" else "Подготовка режима…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White,
+                        )
+                    }
+                    if (mode == StlDisplayMode.POINTS) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Размер точек", color = Color.White)
+                            Slider(
+                                value = pointSize, onValueChange = { pointSize = it }, valueRange = 1f..12f,
+                                modifier = Modifier.weight(1f).padding(horizontal = 12.dp).testTag("stl-point-size"),
+                            )
+                        }
+                    }
+                    if (mode == StlDisplayMode.PHOTO) {
+                        StlPhotoControls(
+                            status = photoStatus,
+                            options = { photoOptions = true },
+                            stop = { rendered?.stopStlPhoto() },
+                            restart = { rendered?.restartStlPhoto() },
+                        )
+                        if (photoOptions) {
+                            StlPhotoOptions(photoSettings, {
+                                photoSettings = it
+                                photoOptions = false
+                            }, { photoOptions = false })
+                        }
+                    }
                     Row(
                         Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceEvenly,
@@ -203,6 +286,19 @@ internal fun ModelViewer(
                         }
                         TextButton(onClick = { rendered?.fit(resetAngles = false) }) { Text("Вписать") }
                         TextButton(onClick = { rendered?.fit(resetAngles = true) }) { Text("Сбросить") }
+                        if (format == ModelFormat.STL) {
+                            StlModeMenu(mode, appliedMode) { nextMode ->
+                                modeFailed = false
+                                if (nextMode == mode && nextMode != appliedMode) {
+                                    rendered?.setStlMode(nextMode, pointSize, photoSettings)
+                                }
+                                if (mode != nextMode) {
+                                    photoFrame = null
+                                    photoStatus = StlPhotoUpdate.Preparing
+                                }
+                                mode = nextMode
+                            }
+                        }
                         if (format == ModelFormat.GLB) {
                             TextButton(onClick = { unit = DimensionUnit.entries[(unit.ordinal + 1) % DimensionUnit.entries.size] }) {
                                 Text(unit.label)
@@ -241,6 +337,114 @@ internal fun ModelViewer(
             ) {
                 previous?.let { TextButton(onClick = it) { Text("Предыдущий файл") } }
                 next?.let { TextButton(onClick = it) { Text("Следующий файл") } }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StlModeMenu(
+    mode: StlDisplayMode,
+    applied: StlDisplayMode,
+    onSelect: (StlDisplayMode) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        IconButton(
+            onClick = { expanded = true },
+            modifier = Modifier.testTag("stl-display-mode").semantics { stateDescription = applied.label },
+        ) {
+            Icon(Icons.Outlined.Layers, "Режим отображения", tint = Color.White)
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            StlDisplayMode.entries.forEach { option ->
+                DropdownMenuItem(
+                    text = { Text(option.label) },
+                    leadingIcon = if (option == mode) {
+                        { Icon(Icons.Outlined.Check, contentDescription = null) }
+                    } else null,
+                    modifier = Modifier.testTag("stl-mode-${option.name}").semantics { selected = option == mode },
+                    onClick = {
+                        expanded = false
+                        onSelect(option)
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StlPhotoControls(
+    status: StlPhotoUpdate,
+    options: () -> Unit,
+    stop: () -> Unit,
+    restart: () -> Unit,
+) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            when (status) {
+                StlPhotoUpdate.Preparing -> "Подготовка рендера…"
+                is StlPhotoUpdate.Frame -> if (status.samples == 0) "Предпросмотр" else "Проходов: ${status.samples}"
+                is StlPhotoUpdate.Done -> if (status.failed) "Кадр не готов. Увеличьте лимит времени." else "Рендер завершён"
+            },
+            modifier = Modifier.weight(1f).testTag("stl-photo-status"),
+            style = MaterialTheme.typography.bodySmall,
+            color = Color.White,
+        )
+        if (status is StlPhotoUpdate.Done) {
+            TextButton(onClick = restart, modifier = Modifier.testTag("stl-photo-restart")) { Text("Запустить") }
+        } else {
+            TextButton(onClick = stop, modifier = Modifier.testTag("stl-photo-stop")) { Text("Стоп") }
+        }
+        IconButton(onClick = options) {
+            Icon(Icons.Outlined.Settings, "Настройки фотореалистичного рендера", tint = Color.White)
+        }
+    }
+}
+
+@Composable
+private fun StlPhotoOptions(
+    settings: StlPhotoSettings,
+    onApply: (StlPhotoSettings) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var editing by remember(settings) { mutableStateOf(settings) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Настройки рендера") },
+        text = {
+            Column {
+                StlOption("Пол", editing.floor, StlPhotoFloor.entries, { it.label }) { editing = editing.copy(floor = it) }
+                StlOption("Длинная сторона", editing.resolution, listOf(320, 480, 720, 1080), { "$it px" }) {
+                    editing = editing.copy(resolution = it)
+                }
+                StlOption("Лимит времени", editing.seconds, listOf(5, 8, 15, 30, 60), { "$it с" }) {
+                    editing = editing.copy(seconds = it)
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { onApply(editing) }) { Text("Применить") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } },
+    )
+}
+
+@Composable
+private fun <T> StlOption(
+    title: String, current: T, values: List<T>, label: (T) -> String, onChange: (T) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(title, Modifier.weight(1f))
+        Box {
+            TextButton(onClick = { expanded = true }) { Text(label(current)) }
+            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                values.forEach { value ->
+                    DropdownMenuItem(text = { Text(label(value)) }, onClick = {
+                        expanded = false
+                        onChange(value)
+                    })
+                }
             }
         }
     }

@@ -21,6 +21,7 @@ on:
       - fix/model-file-resolution
       - fix/glb-materials-local-opening
       - fix/glb-webp-file-opening
+      - feature/stl-viewer-modes
   pull_request:
     branches:
       - main
@@ -129,9 +130,9 @@ jobs:
           arch: x86_64
           profile: pixel_2
           # Use ANGLE for model QA. The emulator's SwiftShader GLES path loses the device.
-          emulator-options: ${{ contains(fromJSON('["feature/models-location","fix/viewer-cleanup-latency","fix/cleanup-queue-and-navigation","fix/viewer-rotation-fit","fix/models-location-update-regressions","fix/model-file-associations","fix/large-model-viewer","fix/model-open-performance","fix/large-scene-viewer","fix/model-file-resolution","fix/glb-materials-local-opening","fix/glb-webp-file-opening"]'), github.ref_name) && '-no-window -gpu swangle -feature -Vulkan -no-snapshot -noaudio -no-boot-anim' || '-no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim' }}
+          emulator-options: ${{ contains(fromJSON('["feature/models-location","fix/viewer-cleanup-latency","fix/cleanup-queue-and-navigation","fix/viewer-rotation-fit","fix/models-location-update-regressions","fix/model-file-associations","fix/large-model-viewer","fix/model-open-performance","fix/large-scene-viewer","fix/model-file-resolution","fix/glb-materials-local-opening","fix/glb-webp-file-opening","feature/stl-viewer-modes"]'), github.ref_name) && '-no-window -gpu swangle -feature -Vulkan -no-snapshot -noaudio -no-boot-anim' || '-no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim' }}
           disable-animations: true
-          script: ${{ contains(fromJSON('["feature/models-location","fix/viewer-cleanup-latency","fix/cleanup-queue-and-navigation","fix/viewer-rotation-fit","fix/models-location-update-regressions","fix/model-file-associations","fix/large-model-viewer","fix/model-open-performance","fix/large-scene-viewer","fix/model-file-resolution","fix/glb-materials-local-opening","fix/glb-webp-file-opening"]'), github.ref_name) && format('bash .github/scripts/duplicate-qa-device-tests.sh {0}', matrix.api) || matrix.api == 33 && 'gradle :app:connectedMinifiedTestAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.mistermikhail.fgallery.VideoContentUriPlaybackTest' || 'bash .github/scripts/duplicate-qa-device-tests.sh' }}
+          script: ${{ contains(fromJSON('["feature/models-location","fix/viewer-cleanup-latency","fix/cleanup-queue-and-navigation","fix/viewer-rotation-fit","fix/models-location-update-regressions","fix/model-file-associations","fix/large-model-viewer","fix/model-open-performance","fix/large-scene-viewer","fix/model-file-resolution","fix/glb-materials-local-opening","fix/glb-webp-file-opening","feature/stl-viewer-modes"]'), github.ref_name) && format('bash .github/scripts/duplicate-qa-device-tests.sh {0}', matrix.api) || matrix.api == 33 && 'gradle :app:connectedMinifiedTestAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.mistermikhail.fgallery.VideoContentUriPlaybackTest' || 'bash .github/scripts/duplicate-qa-device-tests.sh' }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -140,14 +141,66 @@ jobs:
             app/build/reports/androidTests/connected/
             artifacts/duplicate-qa/
 
+  stl-opening-comparison:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [qa88, candidate]
+    steps:
+      - uses: actions/checkout@v4
+        if: github.ref_name == 'feature/stl-viewer-modes'
+      - uses: actions/checkout@v4
+        if: github.ref_name == 'feature/stl-viewer-modes' && matrix.version == 'qa88'
+        with:
+          ref: 61e69ed781df4cc12a2919a4c24da55f40069219
+          path: comparison-qa88
+      - name: Use the identical benchmark on QA88
+        if: github.ref_name == 'feature/stl-viewer-modes' && matrix.version == 'qa88'
+        run: |
+          path=app/src/androidTest/java/com/mistermikhail/fgallery/StlPreviewBenchmarkTest.kt
+          cp "$path" "comparison-qa88/$path"
+      - uses: actions/setup-java@v5
+        if: github.ref_name == 'feature/stl-viewer-modes'
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        if: github.ref_name == 'feature/stl-viewer-modes'
+        with:
+          gradle-version: "8.13"
+      - name: Enable KVM
+        if: github.ref_name == 'feature/stl-viewer-modes'
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        if: github.ref_name == 'feature/stl-viewer-modes'
+        timeout-minutes: 30
+        env:
+          STL_BENCHMARK_PROJECT: ${{ matrix.version == 'qa88' && 'comparison-qa88' || '.' }}
+        with:
+          api-level: 36
+          arch: x86_64
+          profile: pixel_2
+          emulator-options: -no-window -gpu swangle -feature -Vulkan -no-snapshot -noaudio -no-boot-anim
+          disable-animations: true
+          script: bash .github/scripts/stl-opening-comparison.sh
+      - uses: actions/upload-artifact@v4
+        if: always() && github.ref_name == 'feature/stl-viewer-modes'
+        with:
+          name: FGallery-STL-opening-${{ matrix.version }}
+          path: artifacts/stl-opening.csv
+
   publish-qa:
     # Explicit QA-only publication after both QA jobs pass; PR marker permits connector-authored commits.
     # Never publish stable or merge; the [publish-qa] marker is required.
     # An immutable
     # QA tag is created ONCE, explicitly, after the consolidated test pack is
     # ready; otherwise every fix after build28 fails against the old QA tag.
-    if: (github.event_name == 'workflow_dispatch' && inputs.publish_qa == true && github.ref == 'refs/heads/fix/fgallery-m4v-saf-mime-regression') || (github.event_name == 'push' && contains(fromJSON('["feature/duplicates-material-black","feature/duplicates-manual-compare","feature/models-location","fix/viewer-cleanup-latency","fix/cleanup-queue-and-navigation","fix/viewer-rotation-fit","fix/models-location-update-regressions","fix/model-file-associations","fix/large-model-viewer","fix/model-open-performance","fix/large-scene-viewer","fix/model-file-resolution","fix/glb-materials-local-opening","fix/glb-webp-file-opening"]'), github.ref_name) && contains(github.event.head_commit.message, '[publish-qa]'))
-    needs: [r8-build, r8-device-tests]
+    if: (github.event_name == 'workflow_dispatch' && inputs.publish_qa == true && github.ref == 'refs/heads/fix/fgallery-m4v-saf-mime-regression') || (github.event_name == 'push' && contains(fromJSON('["feature/duplicates-material-black","feature/duplicates-manual-compare","feature/models-location","fix/viewer-cleanup-latency","fix/cleanup-queue-and-navigation","fix/viewer-rotation-fit","fix/models-location-update-regressions","fix/model-file-associations","fix/large-model-viewer","fix/model-open-performance","fix/large-scene-viewer","fix/model-file-resolution","fix/glb-materials-local-opening","fix/glb-webp-file-opening","feature/stl-viewer-modes"]'), github.ref_name) && contains(github.event.head_commit.message, '[publish-qa]'))
+    needs: [r8-build, r8-device-tests, stl-opening-comparison]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -164,7 +217,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-          QA_SCOPE: ${{ github.ref_name == 'fix/glb-webp-file-opening' && 'GLB WebP textures and opening' || github.ref_name == 'fix/glb-materials-local-opening' && 'GLB materials and local file associations' || github.ref_name == 'fix/model-file-resolution' && 'GLB and STL file opening' || github.ref_name == 'fix/large-scene-viewer' && 'Large STL preview and 3D rendering' || github.ref_name == 'fix/model-open-performance' && 'Faster model loading' || github.ref_name == 'fix/large-model-viewer' && 'Large GLB and STL models' || github.ref_name == 'fix/model-file-associations' && 'Model file associations and details layout' || github.ref_name == 'fix/models-location-update-regressions' && 'File associations, capture map and updates' || github.ref_name == 'fix/viewer-rotation-fit' && 'Viewer rotation' || github.ref_name == 'fix/cleanup-queue-and-navigation' && 'Cleanup and duplicate navigation' || github.ref == 'refs/heads/fix/viewer-cleanup-latency' && 'Viewer cleanup latency' || github.ref == 'refs/heads/feature/models-location' && 'STL, GLB and photo location' || 'Stage 6' }}
+          QA_SCOPE: ${{ github.ref_name == 'feature/stl-viewer-modes' && 'Seven STL viewing modes' || github.ref_name == 'fix/glb-webp-file-opening' && 'GLB WebP textures and opening' || github.ref_name == 'fix/glb-materials-local-opening' && 'GLB materials and local file associations' || github.ref_name == 'fix/model-file-resolution' && 'GLB and STL file opening' || github.ref_name == 'fix/large-scene-viewer' && 'Large STL preview and 3D rendering' || github.ref_name == 'fix/model-open-performance' && 'Faster model loading' || github.ref_name == 'fix/large-model-viewer' && 'Large GLB and STL models' || github.ref_name == 'fix/model-file-associations' && 'Model file associations and details layout' || github.ref_name == 'fix/models-location-update-regressions' && 'File associations, capture map and updates' || github.ref_name == 'fix/viewer-rotation-fit' && 'Viewer rotation' || github.ref_name == 'fix/cleanup-queue-and-navigation' && 'Cleanup and duplicate navigation' || github.ref == 'refs/heads/fix/viewer-cleanup-latency' && 'Viewer cleanup latency' || github.ref == 'refs/heads/feature/models-location' && 'STL, GLB and photo location' || 'Stage 6' }}
         run: |
           set -euo pipefail
           version=$(sed -n 's/.*versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts)

@@ -219,6 +219,14 @@ internal object GlbPreview {
             .optJSONObject("extras")?.optBoolean("fgalleryReducedStl") == true
     }
 
+    /** A view of the existing mapped preview, with no second STL parse or vertex copy. */
+    fun stlGeometry(source: ByteBuffer): StlGeometry {
+        val (json, binary) = parse(source)
+        val count = json.getJSONArray("accessors").getJSONObject(0).getInt("count")
+        require(count > 0 && count % 3 == 0 && count.toLong() * StlGeometry.VERTEX_BYTES == binary.remaining().toLong())
+        return StlGeometry(binary, count)
+    }
+
     private data class ParsedGlb(val json: JSONObject, val binary: ByteBuffer, val changedEscapes: Boolean)
 
     private fun parse(source: ByteBuffer): ParsedGlb {
