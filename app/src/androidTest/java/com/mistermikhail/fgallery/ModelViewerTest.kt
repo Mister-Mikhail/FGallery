@@ -37,6 +37,7 @@ import com.mistermikhail.fgallery.data.models.ModelLoadPhase
 import com.mistermikhail.fgallery.data.models.ModelPreviewCache
 import com.mistermikhail.fgallery.ui.ModelSurface
 import com.mistermikhail.fgallery.ui.ModelViewer
+import com.mistermikhail.fgallery.ui.StlCamera
 import com.mistermikhail.fgallery.ui.StlDisplayMode
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -50,6 +51,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -324,6 +326,7 @@ class ModelViewerTest {
             val menu = rule.onNodeWithTag("stl-display-mode")
             menu.assertIsDisplayed()
             menu.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "С освещением"))
+            val initialCamera = captureCamera()
             val gestures = rule.onNodeWithTag("model-gestures")
             gestures.performTouchInput {
                 swipe(start = center, end = center + Offset(width * 0.13f, height * 0.08f))
@@ -332,7 +335,8 @@ class ModelViewerTest {
                     start1 = center + Offset(width * 0.13f, 0f), end1 = center + Offset(width * 0.21f, 0f),
                 )
             }
-            SystemClock.sleep(250)
+            val adjustedCamera = captureCamera()
+            assertNotEquals(initialCamera, adjustedCamera)
             val cameraFrame = sampleModelColors(wideSample = true, edge = 96)
             fun select(mode: StlDisplayMode) {
                 val started = SystemClock.elapsedRealtime()
@@ -344,7 +348,10 @@ class ModelViewerTest {
             }
             for (mode in StlDisplayMode.entries.filterNot { it == StlDisplayMode.SHADED || it == StlDisplayMode.PHOTO }) {
                 select(mode)
-                assertTrue("No change for $mode", !cameraFrame.contentEquals(sampleModelColors(wideSample = true, edge = 96)))
+                rule.waitUntil(7_500) {
+                    changedPixels(cameraFrame, sampleModelColors(wideSample = true, edge = 96)) > 4
+                }
+                assertEquals("Camera moved on switching to $mode", adjustedCamera, captureCamera())
                 if (mode == StlDisplayMode.POINTS) rule.onNodeWithTag("stl-point-size").assertIsDisplayed()
             }
             select(StlDisplayMode.PHOTO)
@@ -359,12 +366,15 @@ class ModelViewerTest {
             if (stop.fetchSemanticsNodes().isNotEmpty()) rule.onNodeWithTag("stl-photo-stop").performClick()
             rule.onNodeWithTag("stl-photo-restart").assertIsDisplayed()
             select(StlDisplayMode.SHADED)
-            assertArrayEquals("Mode switching changed the camera", cameraFrame, sampleModelColors(wideSample = true, edge = 96))
+            assertEquals("Mode switching changed the camera", adjustedCamera, captureCamera())
+            rule.waitUntil(7_500) {
+                changedPixels(cameraFrame, sampleModelColors(wideSample = true, edge = 96)) < cameraFrame.size / 20
+            }
             repeat(3) {
                 select(StlDisplayMode.WIREFRAME)
                 select(StlDisplayMode.SHADED)
             }
-            assertArrayEquals("Repeated mode switching changed the camera", cameraFrame, sampleModelColors(wideSample = true, edge = 96))
+            assertEquals("Repeated mode switching changed the camera", adjustedCamera, captureCamera())
             select(StlDisplayMode.PHOTO)
             rule.runOnIdle { selection.value = null }
             rule.waitForIdle()
@@ -374,6 +384,25 @@ class ModelViewerTest {
         } finally {
             file.delete()
         }
+    }
+
+    private fun captureCamera(): StlCamera {
+        val read = CountDownLatch(1)
+        var pose: StlCamera? = null
+        rule.runOnIdle {
+            checkNotNull(findModelSurface(rule.activity.window.decorView)).captureCamera {
+                pose = it
+                read.countDown()
+            }
+        }
+        assertTrue("Camera snapshot timed out", read.await(5, TimeUnit.SECONDS))
+        return checkNotNull(pose)
+    }
+
+    private fun changedPixels(before: IntArray, after: IntArray): Int = before.indices.count { i ->
+        kotlin.math.abs(Color.red(before[i]) - Color.red(after[i])) > 8 ||
+            kotlin.math.abs(Color.green(before[i]) - Color.green(after[i])) > 8 ||
+            kotlin.math.abs(Color.blue(before[i]) - Color.blue(after[i])) > 8
     }
 
     @Test fun glbBeyondTheFormerSizeLimitDrawsTheCompleteMesh() {

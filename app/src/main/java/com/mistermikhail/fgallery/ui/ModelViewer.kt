@@ -148,8 +148,8 @@ internal fun ModelViewer(
                 }
             }
         } else if (data != null) {
-            var surface by remember(data) { mutableStateOf<ModelSurface?>(null) }
-            key(data) {
+            var surface by remember(item, attempt) { mutableStateOf<ModelSurface?>(null) }
+            key(item, attempt) {
                 AndroidView(
                     factory = { viewContext ->
                         ModelSurface(

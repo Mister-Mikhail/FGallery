@@ -143,20 +143,16 @@ jobs:
 
   stl-opening-comparison:
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        version: [qa88, candidate]
     steps:
       - uses: actions/checkout@v4
         if: github.ref_name == 'feature/stl-viewer-modes'
       - uses: actions/checkout@v4
-        if: github.ref_name == 'feature/stl-viewer-modes' && matrix.version == 'qa88'
+        if: github.ref_name == 'feature/stl-viewer-modes'
         with:
           ref: 61e69ed781df4cc12a2919a4c24da55f40069219
           path: comparison-qa88
       - name: Use the identical benchmark on QA88
-        if: github.ref_name == 'feature/stl-viewer-modes' && matrix.version == 'qa88'
+        if: github.ref_name == 'feature/stl-viewer-modes'
         run: |
           path=app/src/androidTest/java/com/mistermikhail/fgallery/StlPreviewBenchmarkTest.kt
           cp "$path" "comparison-qa88/$path"
@@ -177,9 +173,7 @@ jobs:
           sudo udevadm trigger --name-match=kvm
       - uses: reactivecircus/android-emulator-runner@v2
         if: github.ref_name == 'feature/stl-viewer-modes'
-        timeout-minutes: 30
-        env:
-          STL_BENCHMARK_PROJECT: ${{ matrix.version == 'qa88' && 'comparison-qa88' || '.' }}
+        timeout-minutes: 35
         with:
           api-level: 36
           arch: x86_64
@@ -190,7 +184,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always() && github.ref_name == 'feature/stl-viewer-modes'
         with:
-          name: FGallery-STL-opening-${{ matrix.version }}
+          name: FGallery-STL-opening-paired
           path: artifacts/stl-opening.csv
 
   publish-qa:

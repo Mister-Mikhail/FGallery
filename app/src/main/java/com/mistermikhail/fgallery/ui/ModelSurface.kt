@@ -97,6 +97,12 @@ internal class ModelSurface(
         worker.post { session.setMode(mode, pointSize, settings) }
     }
 
+    fun captureCamera(onCaptured: (StlCamera) -> Unit) {
+        worker.post {
+            session.currentCamera()?.let { pose -> post { if (!released) onCaptured(pose) } }
+        }
+    }
+
     fun stopStlPhoto() {
         worker.post { session.stopPhoto() }
     }
@@ -220,6 +226,9 @@ private class RenderSession(
         invalidate()
     }
 
+    fun currentCamera(): StlCamera? =
+        if (closed || width <= 0 || height <= 0) null else orbit.snapshot(width.toDouble() / height)
+
     fun fit(resetAngles: Boolean) {
         if (closed) return
         orbit.fit(resetAngles)
@@ -312,7 +321,7 @@ private class RenderSession(
         if (closed || !active || swapChain == null || width <= 0 || height <= 0 ||
             mode != StlDisplayMode.PHOTO || photoStopped) return
         val content = objects ?: return
-        val camera = orbit.snapshot(width.toDouble() / height)
+        val camera = currentCamera() ?: return
         val settings = photoSettings
         val generation = ++photoGeneration
         val mesh = try {
@@ -396,7 +405,10 @@ private class RenderSession(
         view.renderer.endFrame()
         pendingModeFrame?.let { applied ->
             pendingModeFrame = null
-            if (applied == mode) onMode(applied, true)
+            if (applied == mode) {
+                onMode(applied, true)
+                invalidate()
+            }
         }
         if (firstFrame) {
             // Initial uploads and shader compilation can outlast a small-frame deadline.
