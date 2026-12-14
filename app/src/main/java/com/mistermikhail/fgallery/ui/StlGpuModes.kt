@@ -30,14 +30,11 @@ internal class StlGpuModes(
     private var points: DrawObject? = null
     private var normals: DrawObject? = null
     private var meshShown = true
+    val pointsReady: Boolean get() = points != null
     val normalsReady: Boolean get() = normals != null
 
-    fun display(mode: StlDisplayMode, size: Float, geometry: StlGeometry?) {
+    fun display(mode: StlDisplayMode, size: Float) {
         val showMesh = mode != StlDisplayMode.POINTS
-        if (mode == StlDisplayMode.POINTS && points == null) {
-            val mesh = checkNotNull(geometry)
-            points = createDrawObject(mesh.buffer(), mesh.vertexCount, StlGeometry.VERTEX_BYTES, true)
-        }
         val alternate = when (mode) {
             StlDisplayMode.COMBINED -> face(1)
             StlDisplayMode.WIREFRAME -> face(2)
@@ -54,8 +51,12 @@ internal class StlGpuModes(
         normals?.show(mode == StlDisplayMode.NORMALS)
     }
 
+    fun installPoints(buffer: ByteBuffer) {
+        if (points == null) points = createDrawObject(buffer, pointCloud = true)
+    }
+
     fun installNormals(buffer: ByteBuffer) {
-        if (normals == null) normals = createDrawObject(buffer, buffer.remaining() / 12, 12, false)
+        if (normals == null) normals = createDrawObject(buffer, pointCloud = false)
     }
 
     private fun face(mode: Int): MaterialInstance {
@@ -67,7 +68,9 @@ internal class StlGpuModes(
         return material
     }
 
-    private fun createDrawObject(buffer: ByteBuffer, count: Int, stride: Int, pointCloud: Boolean): DrawObject {
+    private fun createDrawObject(buffer: ByteBuffer, pointCloud: Boolean): DrawObject {
+        val stride = StlGeometry.POSITION_BYTES
+        val count = buffer.remaining() / stride
         val material = vectorMaterial ?: loadMaterial(R.raw.stl_vectors).also { vectorMaterial = it }
         val instance = material.createInstance()
         instance.setParameter("tint", 0.21f, 0.66f, 1f, 1f)

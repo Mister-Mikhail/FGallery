@@ -3,11 +3,22 @@ package com.mistermikhail.fgallery.data.models
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.CancellationException
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class StlGeometryTest {
+    @Test fun pointCloudPreservesPositionsWithoutUploadingNormals() {
+        val points = triangles(1).pointPositions {}
+        assertEquals(9 * Float.SIZE_BYTES, points.remaining())
+        assertArrayEquals(
+            floatArrayOf(0f, 0f, 0f, 3f, 0f, 0f, 0f, 3f, 0f),
+            FloatArray(9) { points.getFloat() },
+            0f,
+        )
+    }
+
     @Test fun normalArrowUsesFaceCentroidAndStoredDirection() {
         val mesh = triangles(1)
         val lines = mesh.normalLines(StlCoordinates(0f, 0f, 0f, 1f)) {}

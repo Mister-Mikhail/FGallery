@@ -8,7 +8,16 @@ import kotlin.math.abs
 internal class StlGeometry(private val vertices: ByteBuffer, val vertexCount: Int) {
     val triangleCount: Int get() = vertexCount / 3
 
-    fun buffer(): ByteBuffer = vertices.duplicate().order(ByteOrder.LITTLE_ENDIAN)
+    fun pointPositions(checkActive: () -> Unit): ByteBuffer {
+        val points = ByteBuffer.allocateDirect(vertexCount * POSITION_BYTES).order(ByteOrder.nativeOrder())
+        repeat(vertexCount) { vertex ->
+            if (vertex and 1023 == 0) checkActive()
+            val offset = vertex * VERTEX_BYTES
+            for (axis in 0..2) points.putFloat(vertices.getFloat(offset + axis * Float.SIZE_BYTES))
+        }
+        points.flip()
+        return points
+    }
 
     fun position(triangle: Int, corner: Int, axis: Int): Float =
         vertices.getFloat((triangle * 3 + corner) * VERTEX_BYTES + axis * Float.SIZE_BYTES)
@@ -17,7 +26,8 @@ internal class StlGeometry(private val vertices: ByteBuffer, val vertexCount: In
         vertices.getFloat(triangle * 3 * VERTEX_BYTES + (axis + 3) * Float.SIZE_BYTES)
 
     companion object {
-        const val VERTEX_BYTES = 6 * Float.SIZE_BYTES
+        const val POSITION_BYTES = 3 * Float.SIZE_BYTES
+        const val VERTEX_BYTES = 2 * POSITION_BYTES
     }
 }
 

@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Debug
 import android.os.Handler
 import android.os.Looper
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.util.Log
 import android.view.PixelCopy
@@ -72,6 +73,7 @@ class ModelViewerTest {
         android.util.Log.i("FGallery3DQA", "opening transformed-textured.glb")
         rule.setContent { ModelViewer(item, {}) }
         assertRendered("4 × 3 × 0 м")
+        rule.onNodeWithTag("stl-display-mode").assertDoesNotExist()
         android.util.Log.i("FGallery3DQA",
             "fixture=${file.name},open_ms=${SystemClock.elapsedRealtime() - startTime},pss_delta_kib=${Debug.getPss() - initialPss}")
         rule.onNodeWithText("м").performClick()
@@ -403,7 +405,14 @@ class ModelViewerTest {
             val radiusY = surface.height / 4
             crop = Rect(x - radiusX, y - radiusY, x + radiusX, y + radiusY)
         }
-        val screen = checkNotNull(InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot())
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        // Android 13's emulator can return null from UiAutomation's capture path.
+        // Capture the same composed display via SurfaceFlinger in that case.
+        val screen = automation.takeScreenshot() ?: ParcelFileDescriptor.AutoCloseInputStream(
+            automation.executeShellCommand("screencap -p"),
+        ).use { stream ->
+            requireNotNull(BitmapFactory.decodeStream(stream)) { "Could not capture the STL viewer display" }
+        }
         val bitmap = if (screen.config == Bitmap.Config.HARDWARE) checkNotNull(screen.copy(Bitmap.Config.ARGB_8888, false)) else screen
         try {
             val edge = 144

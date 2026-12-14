@@ -163,9 +163,9 @@ private class RenderSession(
     private var stlModel = if (isStl) model else null
     private var stlGeometry: StlGeometry? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private var normalsJob: Job? = null
+    private var inspectGeometryJob: Job? = null
     private var photoJob: Job? = null
-    private var normalsGeneration = 0L
+    private var inspectGeometryGeneration = 0L
     private var photoGeneration = 0L
     private var mode = StlDisplayMode.SHADED
     private var appliedMode = StlDisplayMode.SHADED
@@ -246,9 +246,9 @@ private class RenderSession(
         pointSize = size
         photoSettings = settings
         if (changed) {
-            normalsGeneration++
-            normalsJob?.cancel()
-            normalsJob = null
+            inspectGeometryGeneration++
+            inspectGeometryJob?.cancel()
+            inspectGeometryJob = null
             cancelPhoto()
             photoStopped = false
             mode = next
@@ -266,37 +266,48 @@ private class RenderSession(
         try {
             if (mode == StlDisplayMode.SHADED && appliedMode == mode) return
             val gpu = content.stlModes(resources)
-            if (mode == StlDisplayMode.NORMALS && !gpu.normalsReady) {
-                val mesh = geometry()
-                val coordinates = content.stlCoordinates
-                if (normalsJob?.isActive == true) return
-                val generation = ++normalsGeneration
-                normalsJob = scope.launch {
-                    try {
-                        val lines = mesh.normalLines(coordinates) { ensureActive() }
-                        handler.post {
-                            if (closed || generation != normalsGeneration) return@post
-                            try {
-                                gpu.installNormals(lines)
-                                applyMode()
-                            } catch (failure: Exception) {
-                                modeFailed(failure)
-                            }
-                        }
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (failure: Exception) {
-                        handler.post { if (!closed && generation == normalsGeneration) modeFailed(failure) }
-                    }
-                }
+            val points = mode == StlDisplayMode.POINTS
+            if (points && !gpu.pointsReady || mode == StlDisplayMode.NORMALS && !gpu.normalsReady) {
+                prepareInspectionGeometry(gpu, content.stlCoordinates, points)
                 return
             }
-            gpu.display(mode, pointSize, if (mode == StlDisplayMode.POINTS) geometry() else null)
+            gpu.display(mode, pointSize)
             appliedMode = mode
             pendingModeFrame = mode
             invalidate()
         } catch (failure: Exception) {
             modeFailed(failure)
+        }
+    }
+
+    private fun prepareInspectionGeometry(gpu: StlGpuModes, coordinates: StlCoordinates, points: Boolean) {
+        if (inspectGeometryJob != null) return
+        val mesh = geometry()
+        val generation = ++inspectGeometryGeneration
+        inspectGeometryJob = scope.launch {
+            try {
+                val vertices = if (points) mesh.pointPositions { ensureActive() }
+                else mesh.normalLines(coordinates) { ensureActive() }
+                handler.post {
+                    if (closed || generation != inspectGeometryGeneration) return@post
+                    inspectGeometryJob = null
+                    try {
+                        if (points) gpu.installPoints(vertices) else gpu.installNormals(vertices)
+                        applyMode()
+                    } catch (failure: Exception) {
+                        modeFailed(failure)
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                handler.post {
+                    if (!closed && generation == inspectGeometryGeneration) {
+                        inspectGeometryJob = null
+                        modeFailed(failure)
+                    }
+                }
+            }
         }
     }
 

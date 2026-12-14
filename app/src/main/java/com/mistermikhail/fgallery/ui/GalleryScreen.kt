@@ -783,7 +783,7 @@ private data class MosaicRowLayout(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun MosaicGrid(
+internal fun MosaicGrid(
     rows: List<List<MediaItem>>,
     state: LazyListState,
     modifier: Modifier,
@@ -797,13 +797,17 @@ private fun MosaicGrid(
     val gap = if (cleanupMode) 2.5.dp else 0.dp
     val density = LocalDensity.current
     var gridWidthPx by remember { mutableIntStateOf(0) }
+    val singleTile = rows.singleOrNull()?.size == 1
+    val singleTileSize = 156.dp
 
     val layouts = remember(rows, gridWidthPx, gap, density) {
         rows.map { row ->
             val ratios = row.map { it.aspectRatio.coerceIn(0.55f, 2.4f) }
             val ratioSum = ratios.sum().coerceAtLeast(0.5f)
 
-            val height = if (gridWidthPx > 0) {
+            val height = if (singleTile) {
+                singleTileSize
+            } else if (gridWidthPx > 0) {
                 val gapPx = with(density) { gap.toPx() }
                 val availableWidthPx =
                     (gridWidthPx - gapPx * (row.size - 1).coerceAtLeast(0))
@@ -856,15 +860,15 @@ private fun MosaicGrid(
 
                     MediaTile(
                         item = item,
-                        modifier = Modifier
-                            .weight(layout.ratios[index])
-                            .fillMaxHeight(),
+                        modifier = if (singleTile) Modifier.size(singleTileSize)
+                        else Modifier.weight(layout.ratios[index]).fillMaxHeight(),
                         onOpenMedia = onOpenMedia,
                         selected = item.id in selectedIds,
                         selectionMode = selectedIds.isNotEmpty(),
                         onToggleSelection = onToggleSelection,
-                onLongPressSelection = onLongPressSelection,
+                        onLongPressSelection = onLongPressSelection,
                         livePreview = item.id == activeLiveVideoId,
+                        fit = singleTile,
                     )
                 }
             }
@@ -909,6 +913,7 @@ private fun UniformGrid(
                 onToggleSelection = onToggleSelection,
                 onLongPressSelection = onLongPressSelection,
                 livePreview = item.id == activeLiveVideoId,
+                fit = items.size == 1,
             )
         }
     }
@@ -925,11 +930,12 @@ private fun MediaTile(
     onToggleSelection: (MediaItem) -> Unit,
     onLongPressSelection: (MediaItem) -> Unit,
     livePreview: Boolean,
+    fit: Boolean,
 ) {
     val shape = RoundedCornerShape(0.dp)
 
     Box(
-        modifier = modifier.viewerTile(item)
+        modifier = modifier.viewerTile(item, fit)
             .then(
                 if (selected) {
                     Modifier.border(
@@ -957,6 +963,7 @@ private fun MediaTile(
             item = item,
             modifier = Modifier.fillMaxSize(),
             livePreview = livePreview,
+            fit = fit,
         )
 
         when (item.kind) {
@@ -1022,6 +1029,7 @@ private fun MediaPreview(
     modifier: Modifier,
     livePreview: Boolean,
     albumCover: Boolean = false,
+    fit: Boolean = false,
 ) {
     if (item.kind == MediaKind.MODEL) {
         Box(modifier.background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
@@ -1059,12 +1067,13 @@ private fun MediaPreview(
         .data(com.mistermikhail.fgallery.data.GalleryThumb(item, highQuality))
         .memoryCacheKey("gallery/v4/${ThumbnailCache.key(item)}/${if (highQuality) "hq" else "micro"}")
         .size(tileSize.width.coerceAtLeast(1), tileSize.height.coerceAtLeast(1)).build()
+    val contentScale = if (fit) ContentScale.Fit else ContentScale.Crop
     Box(modifier.onSizeChanged { if (it != tileSize) tileSize = it }
         .background(MaterialTheme.colorScheme.surfaceVariant)) {
         if (item.kind == MediaKind.VIDEO && cachedModel != null && !primaryLoaded) {
-            AsyncImage(cachedModel, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            AsyncImage(cachedModel, null, contentScale = contentScale, modifier = Modifier.fillMaxSize())
         }
-        AsyncImage(request, item.name, contentScale = ContentScale.Crop,
+        AsyncImage(request, item.name, contentScale = contentScale,
             onSuccess = { primaryLoaded = true; previewFailed = false },
             onError = { previewFailed = true; if (albumCover && item.kind in listOf(MediaKind.IMAGE, MediaKind.VIDEO)) fallbackNeeded = true },
             modifier = Modifier.fillMaxSize())
@@ -1082,10 +1091,10 @@ private fun MediaPreview(
         }
         if (item.kind == MediaKind.IMAGE &&
             (item.name.endsWith(".gif", ignoreCase = true) || item.mimeType == "image/gif")) {
-            AnimatedGifPreview(item, Modifier.fillMaxSize())
+            AnimatedGifPreview(item, Modifier.fillMaxSize(), fit)
         }
         if (livePreview && item.kind == MediaKind.VIDEO && !liveFailed) {
-            InlineVideoPreview(item, Modifier.fillMaxSize(), onError = { liveFailed = true })
+            InlineVideoPreview(item, Modifier.fillMaxSize(), fit, onError = { liveFailed = true })
         } else if (previewFailed && cachedModel == null && (!fallbackNeeded || fallbackFailed)) {
             Text(if (item.kind == MediaKind.VIDEO) "Видео · нет превью" else item.name.substringAfterLast('.').uppercase(),
                 style = MaterialTheme.typography.labelSmall, modifier = Modifier.align(Alignment.Center))
@@ -1095,7 +1104,7 @@ private fun MediaPreview(
 
 /** Android's platform decoder handles real animated GIF frames without converting to PNG. */
 @Composable
-private fun AnimatedGifPreview(item: MediaItem, modifier: Modifier = Modifier) {
+private fun AnimatedGifPreview(item: MediaItem, modifier: Modifier, fit: Boolean) {
     val context = LocalContext.current
     val drawable by produceState<android.graphics.drawable.Drawable?>(null, item.uri) {
         value = withContext(Dispatchers.IO) {
@@ -1113,8 +1122,11 @@ private fun AnimatedGifPreview(item: MediaItem, modifier: Modifier = Modifier) {
             onDispose { (drawable as? AnimatedImageDrawable)?.stop() }
         }
         AndroidView(
-            factory = { ImageView(it).apply { scaleType = ImageView.ScaleType.CENTER_CROP } },
-            update = { it.setImageDrawable(drawable) },
+            factory = ::ImageView,
+            update = {
+                it.scaleType = if (fit) ImageView.ScaleType.FIT_CENTER else ImageView.ScaleType.CENTER_CROP
+                it.setImageDrawable(drawable)
+            },
             modifier = modifier,
         )
     }
@@ -1124,6 +1136,7 @@ private fun AnimatedGifPreview(item: MediaItem, modifier: Modifier = Modifier) {
 private fun InlineVideoPreview(
     item: MediaItem,
     modifier: Modifier,
+    fit: Boolean,
     onError: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -1160,7 +1173,6 @@ private fun InlineVideoPreview(
             (android.view.LayoutInflater.from(ctx).inflate(com.mistermikhail.fgallery.R.layout.player_view_preview, null, false) as PlayerView).apply {
                 this.player = player
                 useController = false
-                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                 isClickable = false
                 isFocusable = false
                 setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
@@ -1168,7 +1180,10 @@ private fun InlineVideoPreview(
                 alpha = 0f
             }
         },
-        update = { view -> view.alpha = if (firstFrameReady) 1f else 0f },
+        update = { view ->
+            view.resizeMode = if (fit) AspectRatioFrameLayout.RESIZE_MODE_FIT else AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+            view.alpha = if (firstFrameReady) 1f else 0f
+        },
         modifier = modifier,
     )
 }
