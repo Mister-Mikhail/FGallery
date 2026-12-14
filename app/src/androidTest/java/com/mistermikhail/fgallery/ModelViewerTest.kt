@@ -30,6 +30,7 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pinch
 import androidx.compose.ui.test.swipe
 import androidx.core.content.FileProvider
+import androidx.test.platform.app.InstrumentationRegistry
 import com.mistermikhail.fgallery.data.MediaItem
 import com.mistermikhail.fgallery.data.MediaKind
 import com.mistermikhail.fgallery.data.ModelFormat
@@ -249,8 +250,8 @@ class ModelViewerTest {
         return colors[center * 12 + center]
     }
 
-    private fun sampleModelColors(wideSample: Boolean, edge: Int = 12): IntArray {
-        val frame = Bitmap.createBitmap(edge, edge, Bitmap.Config.ARGB_8888)
+    private fun sampleModelColors(wideSample: Boolean): IntArray {
+        val frame = Bitmap.createBitmap(12, 12, Bitmap.Config.ARGB_8888)
         try {
             val copied = CountDownLatch(1)
             var status = PixelCopy.ERROR_UNKNOWN
@@ -327,6 +328,7 @@ class ModelViewerTest {
             menu.assertIsDisplayed()
             menu.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "С освещением"))
             val initialCamera = captureCamera()
+            val firstFrame = sampleStlDisplay()
             val gestures = rule.onNodeWithTag("model-gestures")
             gestures.performTouchInput {
                 swipe(start = center, end = center + Offset(width * 0.13f, height * 0.08f))
@@ -337,7 +339,8 @@ class ModelViewerTest {
             }
             val adjustedCamera = captureCamera()
             assertNotEquals(initialCamera, adjustedCamera)
-            val cameraFrame = sampleModelColors(wideSample = true, edge = 96)
+            rule.waitUntil(7_500) { changedPixels(firstFrame, sampleStlDisplay()) > firstFrame.size / 20 }
+            val cameraFrame = sampleStlDisplay()
             fun select(mode: StlDisplayMode) {
                 val started = SystemClock.elapsedRealtime()
                 menu.performClick()
@@ -349,7 +352,7 @@ class ModelViewerTest {
             for (mode in StlDisplayMode.entries.filterNot { it == StlDisplayMode.SHADED || it == StlDisplayMode.PHOTO }) {
                 select(mode)
                 rule.waitUntil(7_500) {
-                    changedPixels(cameraFrame, sampleModelColors(wideSample = true, edge = 96)) > 4
+                    changedPixels(cameraFrame, sampleStlDisplay()) > 4
                 }
                 assertEquals("Camera moved on switching to $mode", adjustedCamera, captureCamera())
                 if (mode == StlDisplayMode.POINTS) rule.onNodeWithTag("stl-point-size").assertIsDisplayed()
@@ -368,7 +371,7 @@ class ModelViewerTest {
             select(StlDisplayMode.SHADED)
             assertEquals("Mode switching changed the camera", adjustedCamera, captureCamera())
             rule.waitUntil(7_500) {
-                changedPixels(cameraFrame, sampleModelColors(wideSample = true, edge = 96)) < cameraFrame.size / 20
+                changedPixels(cameraFrame, sampleStlDisplay()) < cameraFrame.size / 20
             }
             repeat(3) {
                 select(StlDisplayMode.WIREFRAME)
@@ -383,6 +386,35 @@ class ModelViewerTest {
             menu.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "С освещением"))
         } finally {
             file.delete()
+        }
+    }
+
+    /** Sample the composited view. On the ANGLE emulator the transient SurfaceView
+     * buffer can disappear while PixelCopy requests readback during rapid redraws. */
+    private fun sampleStlDisplay(): IntArray {
+        var crop = Rect()
+        rule.runOnIdle {
+            val surface = checkNotNull(findModelSurface(rule.activity.window.decorView))
+            val position = IntArray(2)
+            surface.getLocationOnScreen(position)
+            val x = position[0] + surface.width / 2
+            val y = position[1] + surface.height / 2
+            val radiusX = surface.width / 4
+            val radiusY = surface.height / 4
+            crop = Rect(x - radiusX, y - radiusY, x + radiusX, y + radiusY)
+        }
+        val screen = checkNotNull(InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot())
+        val bitmap = if (screen.config == Bitmap.Config.HARDWARE) checkNotNull(screen.copy(Bitmap.Config.ARGB_8888, false)) else screen
+        try {
+            val edge = 144
+            return IntArray(edge * edge) { index ->
+                val x = crop.left + (2 * (index % edge) + 1) * crop.width() / (2 * edge)
+                val y = crop.top + (2 * (index / edge) + 1) * crop.height() / (2 * edge)
+                bitmap.getPixel(x, y)
+            }
+        } finally {
+            if (bitmap !== screen) bitmap.recycle()
+            screen.recycle()
         }
     }
 
