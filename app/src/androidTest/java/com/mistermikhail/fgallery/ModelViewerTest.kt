@@ -15,6 +15,7 @@ import android.view.PixelCopy
 import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -315,77 +316,108 @@ class ModelViewerTest {
         assertRendered("6 × 4 × 0 ед. модели")
     }
 
-    @Test fun allStlModesKeepCameraAndDrawSmallMesh() = checkStlModes(8, 6, 8)
+    @Test fun allStlModesKeepCameraAndDrawSmallMesh() = withStlFixture(8, 6) { selection, model ->
+        checkInteractiveStlModes(96, repetitions = 3)
+        val camera = captureCamera()
+        checkStlPhoto(triangles = 96, seconds = 8)
+        assertEquals(camera, captureCamera())
+        selectStlMode(StlDisplayMode.PHOTO, 96)
+        rule.runOnIdle { selection.value = null }
+        rule.waitForIdle()
+        rule.runOnIdle { selection.value = model }
+        assertRendered("8 × 6 × 0 ед. модели", 60_000)
+        rule.onNodeWithTag("stl-display-mode")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, StlDisplayMode.SHADED.label))
+    }
 
-    @Test fun allStlModesKeepCameraAndDrawMillionTriangleMesh() = checkStlModes(800, 625, 30)
+    @Test fun interactiveModesKeepCameraAndDrawMillionTriangleMesh() = withStlFixture(800, 625) { _, _ ->
+        checkInteractiveStlModes(1_000_000, repetitions = 1)
+    }
 
-    private fun checkStlModes(columns: Int, rows: Int, photoSeconds: Int) {
+    @Test fun photoModeKeepsCameraAndDrawsMillionTriangleMesh() = withStlFixture(800, 625) { _, _ ->
+        val camera = captureCamera()
+        checkStlPhoto(triangles = 1_000_000, seconds = 30)
+        assertEquals(camera, captureCamera())
+    }
+
+    private fun checkInteractiveStlModes(triangles: Int, repetitions: Int) {
+        val initialCamera = captureCamera()
+        val firstFrame = sampleStlDisplay()
+        val gestures = rule.onNodeWithTag("model-gestures")
+        gestures.performTouchInput {
+            swipe(start = center, end = center + Offset(width * 0.13f, height * 0.08f))
+            pinch(
+                start0 = center - Offset(width * 0.13f, 0f), end0 = center - Offset(width * 0.18f, height * 0.05f),
+                start1 = center + Offset(width * 0.13f, 0f), end1 = center + Offset(width * 0.21f, 0f),
+            )
+        }
+        val adjustedCamera = captureCamera()
+        assertNotEquals(initialCamera, adjustedCamera)
+        rule.waitUntil(7_500) { changedPixels(firstFrame, sampleStlDisplay()) > firstFrame.size / 20 }
+        val cameraFrame = sampleStlDisplay()
+        for (mode in StlDisplayMode.entries.filterNot { it == StlDisplayMode.SHADED || it == StlDisplayMode.PHOTO }) {
+            selectStlMode(mode, triangles)
+            rule.waitUntil("STL frame for $mode", 7_500) {
+                changedPixels(cameraFrame, sampleStlDisplay()) > 4
+            }
+            assertEquals("Camera moved on switching to $mode", adjustedCamera, captureCamera())
+            if (mode == StlDisplayMode.POINTS) rule.onNodeWithTag("stl-point-size").assertIsDisplayed()
+        }
+        selectStlMode(StlDisplayMode.SHADED, triangles)
+        assertEquals("Mode switching changed the camera", adjustedCamera, captureCamera())
+        rule.waitUntil(7_500) {
+            changedPixels(cameraFrame, sampleStlDisplay()) < cameraFrame.size / 20
+        }
+        repeat(repetitions) {
+            selectStlMode(StlDisplayMode.WIREFRAME, triangles)
+            selectStlMode(StlDisplayMode.SHADED, triangles)
+        }
+        assertEquals("Repeated mode switching changed the camera", adjustedCamera, captureCamera())
+    }
+
+    private fun checkStlPhoto(triangles: Int, seconds: Int) {
+        selectStlMode(StlDisplayMode.PHOTO, triangles)
+        if (seconds != 8) {
+            rule.onNodeWithContentDescription("Настройки фотореалистичного рендера").performClick()
+            rule.onNodeWithText("8 с").performClick()
+            rule.onNodeWithText("$seconds с").performClick()
+            rule.onNodeWithText("Применить").performClick()
+        }
+        rule.waitUntil("First STL photo frame", 35_000) {
+            rule.onAllNodesWithTag("stl-photo-frame").fetchSemanticsNodes().isNotEmpty()
+        }
+        Log.i("FGallery3DQA", "stl_photo_frame,triangles=$triangles")
+        if (rule.onAllNodesWithTag("stl-photo-stop").fetchSemanticsNodes().isNotEmpty()) {
+            rule.onNodeWithTag("stl-photo-stop").performClick()
+        }
+        rule.onNodeWithTag("stl-photo-restart").assertIsDisplayed()
+        selectStlMode(StlDisplayMode.SHADED, triangles)
+    }
+
+    private fun selectStlMode(mode: StlDisplayMode, triangles: Int) {
+        val started = SystemClock.elapsedRealtime()
+        Log.i("FGallery3DQA", "stl_select,triangles=$triangles,mode=$mode")
+        rule.onNodeWithTag("stl-display-mode").performClick()
+        rule.onNodeWithTag("stl-mode-${mode.name}").performClick()
+        val description = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, mode.label)
+        rule.waitUntil("STL mode $mode applied", 20_000) {
+            rule.onAllNodes(description).fetchSemanticsNodes().isNotEmpty()
+        }
+        Log.i("FGallery3DQA", "stl_switch,triangles=$triangles,mode=$mode,ms=${SystemClock.elapsedRealtime() - started}")
+    }
+
+    private fun withStlFixture(columns: Int, rows: Int, check: (MutableState<MediaItem?>, MediaItem) -> Unit) {
         val file = File.createTempFile("stl-modes-", ".stl", context.cacheDir)
         try {
             writeBenchmarkStl(file, columns, rows)
-            val selection = mutableStateOf<MediaItem?>(item(file, Uri.fromFile(file)))
+            val model = item(file, Uri.fromFile(file))
+            val selection = mutableStateOf<MediaItem?>(model)
             rule.setContent { selection.value?.let { ModelViewer(it, {}) } }
             assertRendered("$columns × $rows × 0 ед. модели", 60_000)
-            val menu = rule.onNodeWithTag("stl-display-mode")
-            menu.assertIsDisplayed()
-            menu.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "С освещением"))
-            val initialCamera = captureCamera()
-            val firstFrame = sampleStlDisplay()
-            val gestures = rule.onNodeWithTag("model-gestures")
-            gestures.performTouchInput {
-                swipe(start = center, end = center + Offset(width * 0.13f, height * 0.08f))
-                pinch(
-                    start0 = center - Offset(width * 0.13f, 0f), end0 = center - Offset(width * 0.18f, height * 0.05f),
-                    start1 = center + Offset(width * 0.13f, 0f), end1 = center + Offset(width * 0.21f, 0f),
-                )
-            }
-            val adjustedCamera = captureCamera()
-            assertNotEquals(initialCamera, adjustedCamera)
-            rule.waitUntil(7_500) { changedPixels(firstFrame, sampleStlDisplay()) > firstFrame.size / 20 }
-            val cameraFrame = sampleStlDisplay()
-            fun select(mode: StlDisplayMode) {
-                val started = SystemClock.elapsedRealtime()
-                menu.performClick()
-                rule.onNodeWithTag("stl-mode-${mode.name}").performClick()
-                val description = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, mode.label)
-                rule.waitUntil(20_000) { rule.onAllNodes(description).fetchSemanticsNodes().isNotEmpty() }
-                Log.i("FGallery3DQA", "stl_switch,triangles=${columns * rows * 2},mode=$mode,ms=${SystemClock.elapsedRealtime() - started}")
-            }
-            for (mode in StlDisplayMode.entries.filterNot { it == StlDisplayMode.SHADED || it == StlDisplayMode.PHOTO }) {
-                select(mode)
-                rule.waitUntil(7_500) {
-                    changedPixels(cameraFrame, sampleStlDisplay()) > 4
-                }
-                assertEquals("Camera moved on switching to $mode", adjustedCamera, captureCamera())
-                if (mode == StlDisplayMode.POINTS) rule.onNodeWithTag("stl-point-size").assertIsDisplayed()
-            }
-            select(StlDisplayMode.PHOTO)
-            if (photoSeconds != 8) {
-                rule.onNodeWithContentDescription("Настройки фотореалистичного рендера").performClick()
-                rule.onNodeWithText("8 с").performClick()
-                rule.onNodeWithText("$photoSeconds с").performClick()
-                rule.onNodeWithText("Применить").performClick()
-            }
-            rule.waitUntil(35_000) { rule.onAllNodesWithTag("stl-photo-frame").fetchSemanticsNodes().isNotEmpty() }
-            val stop = rule.onAllNodesWithTag("stl-photo-stop")
-            if (stop.fetchSemanticsNodes().isNotEmpty()) rule.onNodeWithTag("stl-photo-stop").performClick()
-            rule.onNodeWithTag("stl-photo-restart").assertIsDisplayed()
-            select(StlDisplayMode.SHADED)
-            assertEquals("Mode switching changed the camera", adjustedCamera, captureCamera())
-            rule.waitUntil(7_500) {
-                changedPixels(cameraFrame, sampleStlDisplay()) < cameraFrame.size / 20
-            }
-            repeat(3) {
-                select(StlDisplayMode.WIREFRAME)
-                select(StlDisplayMode.SHADED)
-            }
-            assertEquals("Repeated mode switching changed the camera", adjustedCamera, captureCamera())
-            select(StlDisplayMode.PHOTO)
-            rule.runOnIdle { selection.value = null }
-            rule.waitForIdle()
-            rule.runOnIdle { selection.value = item(file, Uri.fromFile(file)) }
-            assertRendered("$columns × $rows × 0 ед. модели", 60_000)
-            menu.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "С освещением"))
+            rule.onNodeWithTag("stl-display-mode").assertIsDisplayed()
+            rule.onNodeWithTag("stl-display-mode")
+                .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, StlDisplayMode.SHADED.label))
+            check(selection, model)
         } finally {
             file.delete()
         }

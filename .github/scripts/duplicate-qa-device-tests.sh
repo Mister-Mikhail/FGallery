@@ -44,6 +44,7 @@ else
 fi
 
 if [ "$result" -ne 0 ] && "$extended_qa"; then
+    grep -E 'FGallery3DQA.*stl_(select|switch|photo_frame)' "$destination/model-device.log" | tail -60 || true
     adb devices -l > "$destination/runner-devices.log" || true
     sudo dmesg --ctime | tail -120 > "$destination/runner-kernel.log" || true
     free -m > "$destination/runner-memory.log" || true
