@@ -211,7 +211,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-          QA_SCOPE: ${{ github.ref_name == 'feature/stl-viewer-modes' && 'Seven STL viewing modes' || github.ref_name == 'fix/glb-webp-file-opening' && 'GLB WebP textures and opening' || github.ref_name == 'fix/glb-materials-local-opening' && 'GLB materials and local file associations' || github.ref_name == 'fix/model-file-resolution' && 'GLB and STL file opening' || github.ref_name == 'fix/large-scene-viewer' && 'Large STL preview and 3D rendering' || github.ref_name == 'fix/model-open-performance' && 'Faster model loading' || github.ref_name == 'fix/large-model-viewer' && 'Large GLB and STL models' || github.ref_name == 'fix/model-file-associations' && 'Model file associations and details layout' || github.ref_name == 'fix/models-location-update-regressions' && 'File associations, capture map and updates' || github.ref_name == 'fix/viewer-rotation-fit' && 'Viewer rotation' || github.ref_name == 'fix/cleanup-queue-and-navigation' && 'Cleanup and duplicate navigation' || github.ref == 'refs/heads/fix/viewer-cleanup-latency' && 'Viewer cleanup latency' || github.ref == 'refs/heads/feature/models-location' && 'STL, GLB and photo location' || 'Stage 6' }}
+          QA_SCOPE: ${{ github.ref_name == 'feature/stl-viewer-modes' && 'STL lighting, live studio, and file type search' || github.ref_name == 'fix/glb-webp-file-opening' && 'GLB WebP textures and opening' || github.ref_name == 'fix/glb-materials-local-opening' && 'GLB materials and local file associations' || github.ref_name == 'fix/model-file-resolution' && 'GLB and STL file opening' || github.ref_name == 'fix/large-scene-viewer' && 'Large STL preview and 3D rendering' || github.ref_name == 'fix/model-open-performance' && 'Faster model loading' || github.ref_name == 'fix/large-model-viewer' && 'Large GLB and STL models' || github.ref_name == 'fix/model-file-associations' && 'Model file associations and details layout' || github.ref_name == 'fix/models-location-update-regressions' && 'File associations, capture map and updates' || github.ref_name == 'fix/viewer-rotation-fit' && 'Viewer rotation' || github.ref_name == 'fix/cleanup-queue-and-navigation' && 'Cleanup and duplicate navigation' || github.ref == 'refs/heads/fix/viewer-cleanup-latency' && 'Viewer cleanup latency' || github.ref == 'refs/heads/feature/models-location' && 'STL, GLB and photo location' || 'Stage 6' }}
         run: |
           set -euo pipefail
           version=$(sed -n 's/.*versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts)
@@ -325,6 +325,14 @@ jobs:
               echo "- В просмотрщике STL появилась иконка переключения семи режимов. Ракурс, масштаб и сдвиг сохраняются."
               echo "- Фотореалистичный режим показывает результат по мере рендера. Можно настроить пол, разрешение и время."
               echo "- В папке с одним файлом превью остаётся плиткой и помещается в неё целиком."
+              echo ""
+            fi
+            if [[ "$version" == "0.4.0-qa90" ]]; then
+              echo "### Что нового"
+              echo ""
+              echo "- Фотореалистичный просмотр STL вращается в реальном времени. Отдельная кнопка запускает рендер кадра."
+              echo "- Обновлены цвет и освещение STL. Режим точек убран."
+              echo "- Поиск принимает расширение файла, например stl или .stl, независимо от фильтра галереи."
               echo ""
             fi
             echo "FGALLERY_VERSION_CODE=$code"

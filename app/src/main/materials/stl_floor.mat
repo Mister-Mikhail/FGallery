@@ -1,0 +1,24 @@
+material {
+    name : StlStudioFloor,
+    shadingModel : unlit,
+    doubleSided : true,
+    shadowMultiplier : true,
+    parameters : [ { type : bool, name : grid } ]
+}
+
+fragment {
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        highp vec2 point = getWorldPosition().xz;
+        float fade = 1.0 / (1.0 + dot(point, point) * 0.16);
+        vec3 floorColor = mix(vec3(0.011, 0.017, 0.025), vec3(0.16, 0.19, 0.23), fade);
+        if (materialParams.grid) {
+            vec2 cell = point * 4.0;
+            vec2 width = max(fwidth(cell), vec2(0.002));
+            vec2 line = abs(fract(cell - 0.5) - 0.5) / width;
+            float grid = 1.0 - min(min(line.x, line.y), 1.0);
+            floorColor = mix(floorColor, vec3(0.33, 0.38, 0.43), 0.42 * grid * fade);
+        }
+        material.baseColor = vec4(floorColor, 1.0);
+    }
+}

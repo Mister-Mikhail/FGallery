@@ -1,6 +1,6 @@
 material {
     name : StlFaces,
-    shadingModel : lit,
+    shadingModel : unlit,
     doubleSided : true,
     variables : [ triangle ],
     parameters : [ { type : int, name : mode } ],
@@ -11,8 +11,7 @@ material {
 vertex {
     void materialVertex(inout MaterialVertexInputs material) {
         highp int corner = gl_VertexID % 3;
-        highp int face = gl_VertexID / 3;
-        highp uint hash = uint(face) * 2654435761u;
+        highp uint hash = uint(gl_VertexID / 3) * 2654435761u;
         hash ^= hash >> 16;
         material.triangle = vec4(
             corner == 0 ? 1.0 : 0.0,
@@ -28,17 +27,26 @@ fragment {
         prepareMaterial(material);
         vec3 barycentric = variable_triangle.xyz;
         vec3 width = max(fwidth(barycentric), vec3(0.000001));
-        vec3 gradient = smoothstep(vec3(0.0), width * 1.15, barycentric);
+        vec3 gradient = smoothstep(vec3(0.0), width * 1.35, barycentric);
         float edge = 1.0 - min(gradient.x, min(gradient.y, gradient.z));
         if (materialParams.mode == 2) {
-            material.baseColor = vec4(0.4, 0.7, 0.95, edge);
-            material.emissive = vec4(0.10, 0.20, 0.35, 1.0);
-        } else if (materialParams.mode == 3) {
-            vec3 tint = mix(vec3(0.12, 0.28, 0.48), vec3(0.62, 0.48, 0.24), variable_triangle.w);
-            material.baseColor = vec4(mix(tint, tint * 0.45, edge), 1.0);
-        } else {
-            material.baseColor = vec4(mix(vec3(0.59, 0.66, 0.75), vec3(0.035, 0.06, 0.09), edge), 1.0);
+            material.baseColor = vec4(0.045, 0.68, 0.92, edge);
+            return;
         }
-        material.roughness = 0.8;
+
+        highp vec3 p = (getViewFromWorldMatrix() * vec4(getWorldPosition(), 1.0)).xyz;
+        vec3 normal = normalize(cross(dFdx(p), dFdy(p)));
+        normal *= normal.z < 0.0 ? -1.0 : 1.0;
+        float key = max(dot(normal, normalize(vec3(-0.65, 0.85, 0.6))), 0.0);
+        float rim = max(dot(normal, normalize(vec3(0.8, -0.15, 0.23))), 0.0);
+        float light = 0.22 + 0.7 * key + 0.13 * rim;
+        vec3 blue = vec3(0.042, 0.36, 0.75) * light + vec3(0.06, 0.13, 0.15) * rim * rim;
+        if (materialParams.mode == 3) {
+            vec3 tint = mix(vec3(0.027, 0.43, 0.67), vec3(0.85, 0.25, 0.035), variable_triangle.w);
+            material.baseColor = vec4(mix(tint * light, tint * light * 0.34, edge), 1.0);
+        } else {
+            if (materialParams.mode == 1) blue = mix(blue, vec3(0.018, 0.065, 0.105), edge);
+            material.baseColor = vec4(blue, 1.0);
+        }
     }
 }

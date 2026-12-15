@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
@@ -33,7 +34,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -98,10 +98,10 @@ internal fun ModelViewer(
     var mode by remember(item, attempt) { mutableStateOf(StlDisplayMode.SHADED) }
     var appliedMode by remember(item, attempt) { mutableStateOf(StlDisplayMode.SHADED) }
     var modeFailed by remember(item, attempt) { mutableStateOf(false) }
-    var pointSize by rememberSaveable { mutableStateOf(3f) }
     var photoSettings by remember { mutableStateOf(StlPhotoSettings()) }
     var photoFrame by remember(item, attempt) { mutableStateOf<StlPhotoUpdate.Frame?>(null) }
     var photoStatus by remember(item, attempt) { mutableStateOf<StlPhotoUpdate>(StlPhotoUpdate.Preparing) }
+    var photoDialog by remember(item, attempt) { mutableStateOf(false) }
     var photoOptions by remember(item, attempt, mode) { mutableStateOf(false) }
 
     LaunchedEffect(item, attempt, error) {
@@ -166,7 +166,7 @@ internal fun ModelViewer(
                                 if (changed == mode) modeFailed = !applied
                             },
                             onPhoto = { update ->
-                                if (mode == StlDisplayMode.PHOTO) {
+                                if (mode == StlDisplayMode.PHOTO && photoDialog) {
                                     photoStatus = update
                                     when (update) {
                                         is StlPhotoUpdate.Frame -> photoFrame = update
@@ -183,20 +183,10 @@ internal fun ModelViewer(
                     update = {},
                 )
             }
-            if (mode == StlDisplayMode.PHOTO) {
-                photoFrame?.let { frame ->
-                    Image(
-                        bitmap = remember(frame.bitmap) { frame.bitmap.asImageBitmap() },
-                        contentDescription = "Фотореалистичный кадр",
-                        modifier = Modifier.fillMaxSize().testTag("stl-photo-frame"),
-                        contentScale = ContentScale.Fit,
-                    )
-                }
-            }
             val rendered = surface
             if (rendered != null) {
-                LaunchedEffect(rendered, mode, pointSize, photoSettings) {
-                    rendered.setStlMode(mode, pointSize, photoSettings)
+                LaunchedEffect(rendered, mode, photoSettings.floor) {
+                    rendered.setStlMode(mode, photoSettings.floor)
                 }
                 LifecycleResumeEffect(rendered) {
                     rendered.setRenderingActive(true)
@@ -251,27 +241,38 @@ internal fun ModelViewer(
                             color = Color.White,
                         )
                     }
-                    if (mode == StlDisplayMode.POINTS) {
+                    if (mode == StlDisplayMode.PHOTO && appliedMode == mode && rendered != null) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Размер точек", color = Color.White)
-                            Slider(
-                                value = pointSize, onValueChange = { pointSize = it }, valueRange = 1f..12f,
-                                modifier = Modifier.weight(1f).padding(horizontal = 12.dp).testTag("stl-point-size"),
-                            )
+                            TextButton(
+                                onClick = {
+                                    photoStatus = StlPhotoUpdate.Preparing
+                                    photoFrame = null
+                                    photoDialog = true
+                                    rendered.renderStlPhotoFrame(photoSettings)
+                                },
+                                modifier = Modifier.testTag("stl-photo-capture"),
+                            ) { Text("Рендер кадра") }
+                            IconButton(onClick = { photoOptions = true }) {
+                                Icon(Icons.Outlined.Settings, "Настройки фотореалистичного рендера", tint = Color.White)
+                            }
                         }
-                    }
-                    if (mode == StlDisplayMode.PHOTO) {
-                        StlPhotoControls(
-                            status = photoStatus,
-                            options = { photoOptions = true },
-                            stop = { rendered?.stopStlPhoto() },
-                            restart = { rendered?.restartStlPhoto() },
-                        )
                         if (photoOptions) {
                             StlPhotoOptions(photoSettings, {
                                 photoSettings = it
                                 photoOptions = false
                             }, { photoOptions = false })
+                        }
+                        if (photoDialog) {
+                            StlPhotoDialog(
+                                frame = photoFrame,
+                                status = photoStatus,
+                                stop = rendered::stopStlPhoto,
+                                close = {
+                                    photoDialog = false
+                                    photoFrame = null
+                                    rendered.stopStlPhoto()
+                                },
+                            )
                         }
                     }
                     Row(
@@ -290,9 +291,10 @@ internal fun ModelViewer(
                             StlModeMenu(mode, appliedMode) { nextMode ->
                                 modeFailed = false
                                 if (nextMode == mode && nextMode != appliedMode) {
-                                    rendered?.setStlMode(nextMode, pointSize, photoSettings)
+                                    rendered?.setStlMode(nextMode, photoSettings.floor)
                                 }
                                 if (mode != nextMode) {
+                                    photoDialog = false
                                     photoFrame = null
                                     photoStatus = StlPhotoUpdate.Preparing
                                 }
@@ -375,32 +377,46 @@ private fun StlModeMenu(
 }
 
 @Composable
-private fun StlPhotoControls(
+private fun StlPhotoDialog(
+    frame: StlPhotoUpdate.Frame?,
     status: StlPhotoUpdate,
-    options: () -> Unit,
     stop: () -> Unit,
-    restart: () -> Unit,
+    close: () -> Unit,
 ) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            when (status) {
-                StlPhotoUpdate.Preparing -> "Подготовка рендера…"
-                is StlPhotoUpdate.Frame -> if (status.samples == 0) "Предпросмотр" else "Проходов: ${status.samples}"
-                is StlPhotoUpdate.Done -> if (status.failed) "Кадр не готов. Увеличьте лимит времени." else "Рендер завершён"
-            },
-            modifier = Modifier.weight(1f).testTag("stl-photo-status"),
-            style = MaterialTheme.typography.bodySmall,
-            color = Color.White,
-        )
-        if (status is StlPhotoUpdate.Done) {
-            TextButton(onClick = restart, modifier = Modifier.testTag("stl-photo-restart")) { Text("Запустить") }
-        } else {
-            TextButton(onClick = stop, modifier = Modifier.testTag("stl-photo-stop")) { Text("Стоп") }
-        }
-        IconButton(onClick = options) {
-            Icon(Icons.Outlined.Settings, "Настройки фотореалистичного рендера", tint = Color.White)
-        }
-    }
+    AlertDialog(
+        onDismissRequest = close,
+        title = { Text("Рендер кадра") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (frame != null) {
+                    Image(
+                        bitmap = remember(frame.bitmap) { frame.bitmap.asImageBitmap() },
+                        contentDescription = "Фотореалистичный кадр",
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp).testTag("stl-photo-frame"),
+                        contentScale = ContentScale.Fit,
+                    )
+                }
+                Text(
+                    when (status) {
+                        StlPhotoUpdate.Preparing -> "Подготовка рендера…"
+                        is StlPhotoUpdate.Frame -> if (status.samples == 0) "Предпросмотр" else "Проходов: ${status.samples}"
+                        is StlPhotoUpdate.Done -> when {
+                            status.failed -> "Кадр не готов. Увеличьте лимит времени."
+                            frame == null -> "Рендер остановлен"
+                            else -> "Рендер завершён"
+                        }
+                    },
+                    modifier = Modifier.testTag("stl-photo-status"),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = close, modifier = Modifier.testTag("stl-photo-close")) { Text("Закрыть") }
+        },
+        dismissButton = if (status !is StlPhotoUpdate.Done) {
+            { TextButton(onClick = stop, modifier = Modifier.testTag("stl-photo-stop")) { Text("Стоп") } }
+        } else null,
+    )
 }
 
 @Composable

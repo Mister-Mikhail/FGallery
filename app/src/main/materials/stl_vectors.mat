@@ -2,16 +2,7 @@ material {
     name : StlVectors,
     shadingModel : unlit,
     doubleSided : true,
-    parameters : [
-        { type : float4, name : tint },
-        { type : float, name : size }
-    ]
-}
-
-vertex {
-    void materialVertex(inout MaterialVertexInputs material) {
-        gl_PointSize = materialParams.size;
-    }
+    parameters : [ { type : float4, name : tint } ]
 }
 
 fragment {

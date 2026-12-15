@@ -1,0 +1,15 @@
+material {
+    name : StlStudio,
+    shadingModel : lit,
+    doubleSided : true
+}
+
+fragment {
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        material.baseColor = vec4(0.036, 0.29, 0.66, 1.0);
+        material.roughness = 0.34;
+        material.metallic = 0.12;
+        material.reflectance = 0.42;
+    }
+}

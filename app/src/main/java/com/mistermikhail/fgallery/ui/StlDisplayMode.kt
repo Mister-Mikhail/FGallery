@@ -5,7 +5,6 @@ internal enum class StlDisplayMode(val label: String) {
     COMBINED("С рёбрами"),
     WIREFRAME("Каркас"),
     FACES("Грани"),
-    POINTS("Точки"),
     NORMALS("Нормали"),
     PHOTO("Фотореалистичный"),
 }

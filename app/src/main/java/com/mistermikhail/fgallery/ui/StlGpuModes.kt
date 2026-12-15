@@ -12,114 +12,112 @@ import com.google.android.filament.gltfio.FilamentAsset
 import com.mistermikhail.fgallery.R
 import com.mistermikhail.fgallery.data.models.StlGeometry
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
-/** Renderer-thread resources. Mesh modes swap only one material on the loaded STL. */
+/** Renderer-thread resources. The live STL modes keep the glTF asset and its camera. */
 internal class StlGpuModes(
     private val engine: Engine,
     private val scene: Scene,
-    private val asset: FilamentAsset,
+    asset: FilamentAsset,
     private val resources: Resources,
+    private val floorHeight: Float,
 ) {
     private val renderables = engine.renderableManager
-    private val entity = asset.renderableEntities.single()
-    private val instance = renderables.getInstance(entity)
-    private val defaultMaterial = renderables.getMaterialInstanceAt(instance, 0)
-    private var faceMaterial: Material? = null
-    private var faceInstance: MaterialInstance? = null
-    private var vectorMaterial: Material? = null
-    private var points: DrawObject? = null
+    private val mesh = renderables.getInstance(asset.renderableEntities.single())
+    private val defaultMaterial = renderables.getMaterialInstanceAt(mesh, 0)
+    private val materials = mutableMapOf<Int, Material>()
+    private val instances = mutableMapOf<Int, MaterialInstance>()
     private var normals: DrawObject? = null
-    private var meshShown = true
-    val pointsReady: Boolean get() = points != null
+    private var floor: DrawObject? = null
     val normalsReady: Boolean get() = normals != null
 
-    fun display(mode: StlDisplayMode, size: Float) {
-        val showMesh = mode != StlDisplayMode.POINTS
-        val alternate = when (mode) {
-            StlDisplayMode.COMBINED -> face(1)
-            StlDisplayMode.WIREFRAME -> face(2)
-            StlDisplayMode.FACES -> face(3)
-            else -> defaultMaterial
+    fun display(mode: StlDisplayMode, floorMode: StlPhotoFloor): Boolean {
+        val studio = mode == StlDisplayMode.PHOTO
+        val showFloor = studio && floorMode != StlPhotoFloor.OFF
+        val surface = if (studio) material(R.raw.stl_studio) else material(R.raw.stl_faces).apply {
+            setParameter("mode", when (mode) {
+                StlDisplayMode.COMBINED -> 1
+                StlDisplayMode.WIREFRAME -> 2
+                StlDisplayMode.FACES -> 3
+                else -> 0
+            })
         }
-        renderables.setMaterialInstanceAt(instance, 0, alternate)
-        if (showMesh != meshShown) {
-            if (showMesh) scene.addEntity(entity) else scene.removeEntity(entity)
-            meshShown = showMesh
-        }
-        points?.show(mode == StlDisplayMode.POINTS)
-        points?.material?.setParameter("size", size)
+        renderables.setMaterialInstanceAt(mesh, 0, surface)
+        renderables.setCastShadows(mesh, showFloor)
         normals?.show(mode == StlDisplayMode.NORMALS)
-    }
-
-    fun installPoints(buffer: ByteBuffer) {
-        if (points == null) points = createDrawObject(buffer, pointCloud = true)
+        if (showFloor) {
+            val ground = floor ?: createFloor().also { floor = it }
+            material(R.raw.stl_floor).setParameter("grid", floorMode == StlPhotoFloor.GRID)
+            ground.show(true)
+        } else {
+            floor?.show(false)
+        }
+        return showFloor
     }
 
     fun installNormals(buffer: ByteBuffer) {
-        if (normals == null) normals = createDrawObject(buffer, pointCloud = false)
+        if (normals != null) return
+        val surface = material(R.raw.stl_vectors).apply { setParameter("tint", 1f, 0.58f, 0.08f, 1f) }
+        normals = createDrawObject(
+            buffer, RenderableManager.PrimitiveType.LINES, surface,
+            Box(0f, 0f, 0f, 1.2f, 1.2f, 1.2f), receiveShadows = false,
+        )
     }
 
-    private fun face(mode: Int): MaterialInstance {
-        val material = faceInstance ?: loadMaterial(R.raw.stl_faces).let {
-            faceMaterial = it
-            it.createInstance().also { created -> faceInstance = created }
+    private fun createFloor(): DrawObject {
+        val edge = 64f
+        val plane = ByteBuffer.allocateDirect(6 * StlGeometry.POSITION_BYTES).order(ByteOrder.nativeOrder())
+        for ((x, z) in listOf(-edge to -edge, edge to edge, edge to -edge, -edge to -edge, -edge to edge, edge to edge)) {
+            plane.putFloat(x).putFloat(floorHeight).putFloat(z)
         }
-        material.setParameter("mode", mode)
-        return material
+        plane.flip()
+        return createDrawObject(
+            plane, RenderableManager.PrimitiveType.TRIANGLES, material(R.raw.stl_floor),
+            Box(0f, floorHeight, 0f, edge, 0.001f, edge), receiveShadows = true,
+        )
     }
 
-    private fun createDrawObject(buffer: ByteBuffer, pointCloud: Boolean): DrawObject {
+    private fun createDrawObject(
+        buffer: ByteBuffer,
+        primitive: RenderableManager.PrimitiveType,
+        surface: MaterialInstance,
+        bounds: Box,
+        receiveShadows: Boolean,
+    ): DrawObject {
         val stride = StlGeometry.POSITION_BYTES
         val count = buffer.remaining() / stride
-        val material = vectorMaterial ?: loadMaterial(R.raw.stl_vectors).also { vectorMaterial = it }
-        val instance = material.createInstance()
-        instance.setParameter("tint", 0.21f, 0.66f, 1f, 1f)
-        instance.setParameter("size", 3f)
-        val vertexBuffer = VertexBuffer.Builder().vertexCount(count).bufferCount(1)
+        val vertices = VertexBuffer.Builder().vertexCount(count).bufferCount(1)
             .attribute(VertexBuffer.VertexAttribute.POSITION, 0, VertexBuffer.AttributeType.FLOAT3, 0, stride)
             .build(engine)
-        vertexBuffer.setBufferAt(engine, 0, buffer)
+        vertices.setBufferAt(engine, 0, buffer)
         val entity = engine.entityManager.create()
-        val primitive = if (pointCloud) RenderableManager.PrimitiveType.POINTS else RenderableManager.PrimitiveType.LINES
         RenderableManager.Builder(1)
-            .boundingBox(if (pointCloud) asset.boundingBox else Box(0f, 0f, 0f, 1.2f, 1.2f, 1.2f))
-            .geometry(0, primitive, vertexBuffer, 0, count)
-            .material(0, instance)
-            .culling(false).castShadows(false).receiveShadows(false)
+            .boundingBox(bounds)
+            .geometry(0, primitive, vertices, 0, count)
+            .material(0, surface)
+            .culling(false).castShadows(false).receiveShadows(receiveShadows)
             .build(engine, entity)
-        if (pointCloud) {
-            val transform = engine.transformManager
-            val root = transform.getInstance(asset.root)
-            // Share the STL's normalization transform with points in model coordinates.
-            if (transform.hasComponent(entity)) transform.setParent(transform.getInstance(entity), root)
-            else transform.create(entity, root, floatArrayOf(
-                1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f,
-            ))
-        }
-        return DrawObject(entity, vertexBuffer, instance)
+        return DrawObject(entity, vertices)
     }
 
-    private fun loadMaterial(id: Int): Material {
+    private fun material(id: Int): MaterialInstance = instances.getOrPut(id) {
         val bytes = resources.openRawResource(id).use { it.readBytes() }
         val payload = ByteBuffer.allocateDirect(bytes.size)
         payload.put(bytes).flip()
-        return Material.Builder().payload(payload, payload.remaining()).build(engine)
+        val material = Material.Builder().payload(payload, payload.remaining()).build(engine)
+        materials[id] = material
+        material.createInstance()
     }
 
     fun destroy() {
-        renderables.setMaterialInstanceAt(instance, 0, defaultMaterial)
+        renderables.setMaterialInstanceAt(mesh, 0, defaultMaterial)
         normals?.destroy()
-        points?.destroy()
-        faceInstance?.let(engine::destroyMaterialInstance)
-        faceMaterial?.let(engine::destroyMaterial)
-        vectorMaterial?.let(engine::destroyMaterial)
+        floor?.destroy()
+        instances.values.forEach(engine::destroyMaterialInstance)
+        materials.values.forEach(engine::destroyMaterial)
     }
 
-    private inner class DrawObject(
-        private val entity: Int,
-        private val vertices: VertexBuffer,
-        val material: MaterialInstance,
-    ) {
+    private inner class DrawObject(private val entity: Int, private val vertices: VertexBuffer) {
         private var shown = false
 
         fun show(show: Boolean) {
@@ -133,7 +131,6 @@ internal class StlGpuModes(
             engine.destroyEntity(entity)
             engine.entityManager.destroy(entity)
             engine.destroyVertexBuffer(vertices)
-            engine.destroyMaterialInstance(material)
         }
     }
 }

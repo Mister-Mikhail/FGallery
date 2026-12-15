@@ -19,6 +19,7 @@ import com.mistermikhail.fgallery.data.AppSettingsRepository
 import com.mistermikhail.fgallery.data.MediaItem
 import com.mistermikhail.fgallery.data.MediaKind
 import com.mistermikhail.fgallery.data.MediaRepository
+import com.mistermikhail.fgallery.data.MediaSearch
 import com.mistermikhail.fgallery.data.StorageAccess
 import com.mistermikhail.fgallery.data.ThumbnailCache
 import com.mistermikhail.fgallery.data.comparisonTrashSha256
@@ -350,17 +351,25 @@ class GalleryViewModel(application: Application, private val savedStateHandle: S
         SortMode.TYPE_DESC -> albums.sortedByDescending { it.cover.kind.name }
     }
 
+    private fun search(state: GalleryUiState): MediaSearch =
+        MediaSearch.from(state.query) { extension ->
+            state.allItems.any { MediaSearch.fileExtension(it.name).equals(extension, ignoreCase = true) }
+        }
+
     private fun derive(state: GalleryUiState): GalleryUiState {
         val binUris = state.recycleBinUris + state.physicalBinUris
         val order = mediaOrder(state.sortMode)
-        val available = state.allItems.filter { it.uriKey !in binUris && matchesFilter(it, state.filter) }
+        val search = search(state)
+        val available = state.allItems.filter {
+            it.uriKey !in binUris && (search.isFileType || matchesFilter(it, state.filter))
+        }
         val visible = available.asSequence()
             .filter { state.selectedAlbum == null || albumKey(it) == state.selectedAlbum }
-            .filter { state.query.isBlank() || it.name.contains(state.query, ignoreCase = true) }
+            .filter { search.matches(it.name, it.mimeType) }
             .sortedWith(order)
             .toList()
-        val albums = available.groupBy(::albumKey).mapNotNull { (key, items) ->
-            albumSummary(key, items, state.query, order)
+        val albums = if (search.isFileType) emptyList() else available.groupBy(::albumKey).mapNotNull { (key, items) ->
+            albumSummary(key, items, search.text, order)
         }
         return state.copy(
             visibleItems = visible,
@@ -381,11 +390,12 @@ class GalleryViewModel(application: Application, private val savedStateHandle: S
             } else true
         }
         val order = mediaOrder(state.sortMode)
-        val revised = if (affectedAlbums.isEmpty()) emptyList() else remaining.asSequence()
+        val search = search(state)
+        val revised = if (affectedAlbums.isEmpty() || search.isFileType) emptyList() else remaining.asSequence()
             .filter { it.uriKey !in bin && it.uriKey !in state.recycleBinUris && matchesFilter(it, state.filter) }
             .filter { albumKey(it) in affectedAlbums }
             .groupBy(::albumKey)
-            .mapNotNull { (key, items) -> albumSummary(key, items, state.query, order) }
+            .mapNotNull { (key, items) -> albumSummary(key, items, search.text, order) }
         return state.copy(
             allItems = remaining + moved.values,
             visibleItems = state.visibleItems.filterNot { it.uriKey in retired },

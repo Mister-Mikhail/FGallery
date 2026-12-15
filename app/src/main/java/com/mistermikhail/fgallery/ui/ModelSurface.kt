@@ -93,8 +93,8 @@ internal class ModelSurface(
         worker.post { session.fit(resetAngles) }
     }
 
-    fun setStlMode(mode: StlDisplayMode, pointSize: Float, settings: StlPhotoSettings) {
-        worker.post { session.setMode(mode, pointSize, settings) }
+    fun setStlMode(mode: StlDisplayMode, floor: StlPhotoFloor) {
+        worker.post { session.setMode(mode, floor) }
     }
 
     fun captureCamera(onCaptured: (StlCamera) -> Unit) {
@@ -107,8 +107,8 @@ internal class ModelSurface(
         worker.post { session.stopPhoto() }
     }
 
-    fun restartStlPhoto() {
-        worker.post { session.restartPhoto() }
+    fun renderStlPhotoFrame(settings: StlPhotoSettings) {
+        worker.post { session.startPhoto(settings) }
     }
 
     fun release() {
@@ -169,10 +169,7 @@ private class RenderSession(
     private var photoGeneration = 0L
     private var mode = StlDisplayMode.SHADED
     private var appliedMode = StlDisplayMode.SHADED
-    private var pointSize = 3f
-    private var photoSettings = StlPhotoSettings()
-    private var photoStopped = false
-    private val photoStart = Runnable(::launchPhoto)
+    private var studioFloor = StlPhotoFloor.STUDIO
     private val frameCallback = Choreographer.FrameCallback { timestamp ->
         framePending = false
         guarded { draw(timestamp) }
@@ -186,7 +183,7 @@ private class RenderSession(
             checkNotNull(model)
             val created = Engine.create(Engine.Backend.OPENGL)
             engine = created
-            val content = RenderObjects(created)
+            val content = RenderObjects(created, stlModel != null)
             objects = content
             content.load(checkNotNull(model))
             model = null
@@ -202,18 +199,14 @@ private class RenderSession(
         this.width = width
         this.height = height
         objects?.view?.viewport = Viewport(0, 0, width, height)
-        if (!firstFrame) schedulePhoto()
         invalidate()
     }
 
     fun setActive(value: Boolean) {
         if (closed || active == value) return
         active = value
-        if (active) {
-            if (!firstFrame) schedulePhoto()
-            invalidate()
-        } else {
-            cancelPhoto()
+        if (active) invalidate() else {
+            if (photoJob != null) stopPhoto()
             cancelFrame()
         }
     }
@@ -222,7 +215,6 @@ private class RenderSession(
         if (closed || height <= 0) return
         if (pan) orbit.pan(dragX / height, dragY / height, zoom)
         else orbit.rotate(dragX, dragY)
-        schedulePhoto()
         invalidate()
     }
 
@@ -232,46 +224,38 @@ private class RenderSession(
     fun fit(resetAngles: Boolean) {
         if (closed) return
         orbit.fit(resetAngles)
-        schedulePhoto()
         invalidate()
     }
 
     private fun geometry(): StlGeometry = stlGeometry ?: GlbPreview.stlGeometry(checkNotNull(stlModel))
         .also { stlGeometry = it }
 
-    fun setMode(next: StlDisplayMode, size: Float, settings: StlPhotoSettings) {
+    fun setMode(next: StlDisplayMode, floor: StlPhotoFloor) {
         if (closed || stlModel == null) return
         val changed = next != mode
-        val settingsChanged = photoSettings != settings
-        pointSize = size
-        photoSettings = settings
+        val floorChanged = studioFloor != floor
+        studioFloor = floor
         if (changed) {
             inspectGeometryGeneration++
             inspectGeometryJob?.cancel()
             inspectGeometryJob = null
             cancelPhoto()
-            photoStopped = false
             mode = next
         }
-        if (firstFrame) return
-        if (changed || appliedMode != mode || mode == StlDisplayMode.POINTS) applyMode()
-        if (mode == StlDisplayMode.PHOTO && (changed || settingsChanged)) {
-            photoStopped = false
-            schedulePhoto()
+        if (!firstFrame && (changed || appliedMode != mode || floorChanged && mode == StlDisplayMode.PHOTO)) {
+            applyMode()
         }
     }
 
     private fun applyMode() {
         val content = objects ?: return
         try {
-            if (mode == StlDisplayMode.SHADED && appliedMode == mode) return
             val gpu = content.stlModes(resources)
-            val points = mode == StlDisplayMode.POINTS
-            if (points && !gpu.pointsReady || mode == StlDisplayMode.NORMALS && !gpu.normalsReady) {
-                prepareInspectionGeometry(gpu, content.stlCoordinates, points)
+            if (mode == StlDisplayMode.NORMALS && !gpu.normalsReady) {
+                prepareNormals(gpu, content.stlCoordinates)
                 return
             }
-            gpu.display(mode, pointSize)
+            content.view.setShadowingEnabled(gpu.display(mode, studioFloor))
             appliedMode = mode
             pendingModeFrame = mode
             invalidate()
@@ -280,19 +264,18 @@ private class RenderSession(
         }
     }
 
-    private fun prepareInspectionGeometry(gpu: StlGpuModes, coordinates: StlCoordinates, points: Boolean) {
+    private fun prepareNormals(gpu: StlGpuModes, coordinates: StlCoordinates) {
         if (inspectGeometryJob != null) return
         val mesh = geometry()
         val generation = ++inspectGeometryGeneration
         inspectGeometryJob = scope.launch {
             try {
-                val vertices = if (points) mesh.pointPositions { ensureActive() }
-                else mesh.normalLines(coordinates) { ensureActive() }
+                val vertices = mesh.normalLines(coordinates) { ensureActive() }
                 handler.post {
                     if (closed || generation != inspectGeometryGeneration) return@post
                     inspectGeometryJob = null
                     try {
-                        if (points) gpu.installPoints(vertices) else gpu.installNormals(vertices)
+                        gpu.installNormals(vertices)
                         applyMode()
                     } catch (failure: Exception) {
                         modeFailed(failure)
@@ -316,24 +299,16 @@ private class RenderSession(
         onMode(mode, false)
     }
 
-    private fun schedulePhoto() {
-        if (mode != StlDisplayMode.PHOTO || !active || firstFrame) return
-        cancelPhoto()
-        // Once the user stops a render, camera motion keeps the interactive view until Restart.
-        onPhoto(StlPhotoUpdate.Preparing)
-        if (photoStopped) {
-            onPhoto(StlPhotoUpdate.Done(false))
-        } else {
-            handler.postDelayed(photoStart, 180)
+    fun startPhoto(settings: StlPhotoSettings) {
+        if (closed || mode != StlDisplayMode.PHOTO) return
+        val content = objects
+        val camera = currentCamera()
+        if (!active || swapChain == null || firstFrame || content == null || camera == null) {
+            onPhoto(StlPhotoUpdate.Done(true))
+            return
         }
-    }
-
-    private fun launchPhoto() {
-        if (closed || !active || swapChain == null || width <= 0 || height <= 0 ||
-            mode != StlDisplayMode.PHOTO || photoStopped) return
-        val content = objects ?: return
-        val camera = currentCamera() ?: return
-        val settings = photoSettings
+        cancelPhoto()
+        onPhoto(StlPhotoUpdate.Preparing)
         val generation = ++photoGeneration
         val mesh = try {
             geometry()
@@ -343,7 +318,7 @@ private class RenderSession(
             return
         }
         val coordinates = content.stlCoordinates
-        val floor = -(checkNotNull(content.dimensions).height * coordinates.scale * 0.5).toFloat() - 0.015f
+        val floor = content.stlFloorHeight
         photoJob = scope.launch {
             var receivedFrame = false
             try {
@@ -354,33 +329,33 @@ private class RenderSession(
                     }
                 }
                 handler.post {
-                    if (!closed && generation == photoGeneration) onPhoto(StlPhotoUpdate.Done(!receivedFrame))
+                    if (!closed && generation == photoGeneration) {
+                        photoJob = null
+                        onPhoto(StlPhotoUpdate.Done(!receivedFrame))
+                    }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
                 Log.w("FGallery3D", "STL photo render failed", failure)
-                handler.post { if (!closed && generation == photoGeneration) onPhoto(StlPhotoUpdate.Done(true)) }
+                handler.post {
+                    if (!closed && generation == photoGeneration) {
+                        photoJob = null
+                        onPhoto(StlPhotoUpdate.Done(true))
+                    }
+                }
             }
         }
     }
 
     fun stopPhoto() {
         if (mode != StlDisplayMode.PHOTO) return
-        photoStopped = true
         cancelPhoto()
         onPhoto(StlPhotoUpdate.Done(false))
     }
 
-    fun restartPhoto() {
-        if (mode != StlDisplayMode.PHOTO) return
-        photoStopped = false
-        schedulePhoto()
-    }
-
     private fun cancelPhoto() {
         photoGeneration++
-        handler.removeCallbacks(photoStart)
         photoJob?.cancel()
         photoJob = null
     }
@@ -407,6 +382,9 @@ private class RenderSession(
             invalidate()
             return
         }
+        if (firstFrame && stlModel != null) {
+            view.stlModes(resources).display(StlDisplayMode.SHADED, StlPhotoFloor.OFF)
+        }
         orbit.apply(view.camera, width.toDouble() / height)
         if (!view.renderer.beginFrame(chain, timestamp)) {
             invalidate()
@@ -428,7 +406,6 @@ private class RenderSession(
             firstFrame = false
             onFrame(checkNotNull(view.dimensions))
             if (mode != StlDisplayMode.SHADED) applyMode()
-            schedulePhoto()
             // Render once more after the initial uploads reach the swap chain.
             invalidate()
         }
@@ -441,7 +418,7 @@ private class RenderSession(
             engine?.flushAndWait()
         }
         swapChain = null
-        cancelPhoto()
+        if (photoJob != null && !closed) stopPhoto() else cancelPhoto()
         // SurfaceView owns this window and releases it when its holder is destroyed.
         surface = null
     }
@@ -485,7 +462,7 @@ private class RenderSession(
     }
 }
 
-private class RenderObjects(private val engine: Engine) {
+private class RenderObjects(private val engine: Engine, private val isStl: Boolean) {
     // Filament shades in linear light. Convert to the display's sRGB transfer function exactly once.
     private val hardwareSrgb = SwapChain.isSRGBSwapChainSupported(engine)
     val swapChainFlags = if (hardwareSrgb) SwapChainFlags.CONFIG_SRGB_COLORSPACE else 0L
@@ -524,8 +501,11 @@ private class RenderObjects(private val engine: Engine) {
     private var reflections: Texture? = null
     private val lights = mutableListOf<Int>()
 
+    val stlFloorHeight: Float
+        get() = -(checkNotNull(dimensions).height * stlCoordinates.scale * 0.5).toFloat() - 0.015f
+
     fun stlModes(resources: Resources): StlGpuModes = stlModes ?: StlGpuModes(
-        engine, scene, checkNotNull(asset), resources,
+        engine, scene, checkNotNull(asset), resources, stlFloorHeight,
     ).also { stlModes = it }
 
     fun load(model: ByteBuffer) {
@@ -552,8 +532,10 @@ private class RenderObjects(private val engine: Engine) {
         )
         val studio = createStudioReflections()
         reflections = studio
-        val diffuseIntensity = 24_000f
-        val environmentIntensity = if (studio != null) 60_000f else diffuseIntensity
+        val diffuseIntensity = if (isStl) 11_000f else 24_000f
+        val environmentIntensity = if (studio != null) {
+            if (isStl) 26_000f else 60_000f
+        } else diffuseIntensity
         // Raise specular reflections without raising diffuse lighting or the direct highlights.
         val diffuse = 0.65f * (diffuseIntensity / environmentIntensity)
         val lighting = IndirectLight.Builder().irradiance(1, floatArrayOf(diffuse, diffuse, diffuse))
@@ -561,8 +543,8 @@ private class RenderObjects(private val engine: Engine) {
         studio?.let(lighting::reflections)
         fill = lighting.build(engine)
         scene.indirectLight = fill
-        light(-0.6f, -0.9f, -0.5f, 75_000f)
-        light(0.7f, 0.2f, 0.9f, 35_000f)
+        light(-0.6f, -0.9f, -0.5f, if (isStl) 34_000f else 75_000f, shadows = isStl)
+        light(0.7f, 0.2f, 0.9f, if (isStl) 9_000f else 35_000f)
         check(resources.asyncBeginLoad(loaded)) { "Could not load the asset resources" }
         loading = true
     }
@@ -610,11 +592,11 @@ private class RenderObjects(private val engine: Engine) {
         texture.generateMipmaps(engine)
     }
 
-    private fun light(x: Float, y: Float, z: Float, lux: Float) {
+    private fun light(x: Float, y: Float, z: Float, lux: Float, shadows: Boolean = false) {
         val entity = entities.create()
         lights += entity
         LightManager.Builder(LightManager.Type.DIRECTIONAL)
-            .direction(x, y, z).intensity(lux).castShadows(false).build(engine, entity)
+            .direction(x, y, z).intensity(lux).castShadows(shadows).build(engine, entity)
         scene.addEntity(entity)
     }
 

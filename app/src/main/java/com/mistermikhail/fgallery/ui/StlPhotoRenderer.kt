@@ -359,9 +359,9 @@ private fun shade(
     val highlight = if (lit) 0.46f * max(0f, (hx * nx + hy * ny + hz * nz) / halfLength).pow(40f) else 0f
 
     if (triangle >= 0) {
-        color[0] = 0.45f * diffuse + highlight
-        color[1] = 0.57f * diffuse + highlight
-        color[2] = 0.72f * diffuse + highlight
+        color[0] = 0.036f * diffuse + highlight
+        color[1] = 0.29f * diffuse + highlight
+        color[2] = 0.66f * diffuse + highlight
     } else {
         val grid = floorMode == StlPhotoFloor.GRID && (floor(x / 0.25f).toInt() + floor(z / 0.25f).toInt()) % 2 != 0
         val base = if (grid) 0.30f else 0.51f

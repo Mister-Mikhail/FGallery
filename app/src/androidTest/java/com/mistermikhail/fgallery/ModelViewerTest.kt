@@ -318,9 +318,7 @@ class ModelViewerTest {
 
     @Test fun allStlModesKeepCameraAndDrawSmallMesh() = withStlFixture(8, 6) { selection, model ->
         checkInteractiveStlModes(96, repetitions = 3)
-        val camera = captureCamera()
         checkStlPhoto(triangles = 96, seconds = 8)
-        assertEquals(camera, captureCamera())
         selectStlMode(StlDisplayMode.PHOTO, 96)
         rule.runOnIdle { selection.value = null }
         rule.waitForIdle()
@@ -335,14 +333,16 @@ class ModelViewerTest {
     }
 
     @Test fun photoModeKeepsCameraAndDrawsMillionTriangleMesh() = withStlFixture(800, 625) { _, _ ->
-        val camera = captureCamera()
         checkStlPhoto(triangles = 1_000_000, seconds = 30)
-        assertEquals(camera, captureCamera())
     }
 
     private fun checkInteractiveStlModes(triangles: Int, repetitions: Int) {
         val initialCamera = captureCamera()
         val firstFrame = sampleStlDisplay()
+        assertTrue("The default STL material must show blue", bluePixels(firstFrame) > 20)
+        rule.onNodeWithTag("stl-display-mode").performClick()
+        rule.onNodeWithText("Точки").assertDoesNotExist()
+        rule.onNodeWithTag("stl-mode-SHADED").performClick()
         val gestures = rule.onNodeWithTag("model-gestures")
         gestures.performTouchInput {
             swipe(start = center, end = center + Offset(width * 0.13f, height * 0.08f))
@@ -361,7 +361,6 @@ class ModelViewerTest {
                 changedPixels(cameraFrame, sampleStlDisplay()) > 4
             }
             assertEquals("Camera moved on switching to $mode", adjustedCamera, captureCamera())
-            if (mode == StlDisplayMode.POINTS) rule.onNodeWithTag("stl-point-size").assertIsDisplayed()
         }
         selectStlMode(StlDisplayMode.SHADED, triangles)
         assertEquals("Mode switching changed the camera", adjustedCamera, captureCamera())
@@ -377,12 +376,26 @@ class ModelViewerTest {
 
     private fun checkStlPhoto(triangles: Int, seconds: Int) {
         selectStlMode(StlDisplayMode.PHOTO, triangles)
+        rule.waitUntil("Colored live studio", 10_000) { bluePixels(sampleStlDisplay()) > 20 }
+        val liveFrame = sampleStlDisplay()
+        val initialCamera = captureCamera()
+        rule.onNodeWithTag("model-gestures").performTouchInput {
+            swipe(start = center, end = center + Offset(width * 0.12f, height * 0.06f))
+        }
+        val adjustedCamera = captureCamera()
+        assertNotEquals(initialCamera, adjustedCamera)
+        rule.waitUntil("Live studio follows camera movement", 7_500) {
+            val current = sampleStlDisplay()
+            bluePixels(current) > 20 && changedPixels(liveFrame, current) > 20
+        }
+        rule.onNodeWithTag("stl-photo-frame").assertDoesNotExist()
         if (seconds != 8) {
             rule.onNodeWithContentDescription("Настройки фотореалистичного рендера").performClick()
             rule.onNodeWithText("8 с").performClick()
             rule.onNodeWithText("$seconds с").performClick()
             rule.onNodeWithText("Применить").performClick()
         }
+        rule.onNodeWithTag("stl-photo-capture").performClick()
         rule.waitUntil("First STL photo frame", 35_000) {
             rule.onAllNodesWithTag("stl-photo-frame").fetchSemanticsNodes().isNotEmpty()
         }
@@ -390,8 +403,11 @@ class ModelViewerTest {
         if (rule.onAllNodesWithTag("stl-photo-stop").fetchSemanticsNodes().isNotEmpty()) {
             rule.onNodeWithTag("stl-photo-stop").performClick()
         }
-        rule.onNodeWithTag("stl-photo-restart").assertIsDisplayed()
+        rule.onNodeWithTag("stl-photo-close").performClick()
+        rule.onNodeWithTag("stl-photo-frame").assertDoesNotExist()
+        assertEquals(adjustedCamera, captureCamera())
         selectStlMode(StlDisplayMode.SHADED, triangles)
+        assertEquals(adjustedCamera, captureCamera())
     }
 
     private fun selectStlMode(mode: StlDisplayMode, triangles: Int) {
@@ -470,6 +486,11 @@ class ModelViewerTest {
         }
         assertTrue("Camera snapshot timed out", read.await(5, TimeUnit.SECONDS))
         return checkNotNull(pose)
+    }
+
+    private fun bluePixels(frame: IntArray): Int = frame.count { pixel ->
+        Color.blue(pixel) >= 55 && Color.blue(pixel) - Color.red(pixel) >= 25 &&
+            Color.green(pixel) - Color.red(pixel) >= 10
     }
 
     private fun changedPixels(before: IntArray, after: IntArray): Int = before.indices.count { i ->
